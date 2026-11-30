@@ -10,6 +10,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { TIER } from '../src/constants.js';
+import { hasUnsupportedGemini4Prefill, localizeGemini4Response } from '../src/gemini4-request.js';
+import { createLocalizer } from '../src/i18n.js';
+import { createPublicApi } from '../src/public-api.js';
 import {
     buildPreparePayload,
     createRequestHook,
@@ -550,4 +553,156 @@ test('request hook enforces Full auth on us/eu unless secret_id or proxy is set,
     await assert.rejects(hook(outdatedReq), { code: 'MULTI_REGION_SERVER_UPGRADE_REQUIRED' });
     assert.equal(prepareCount, 2);
     assert.match(outdatedReq.reverse_proxy, /^vertex-paygo-blocked:/u);
+});
+
+test('Gemini 4 prefill check blocks trailing assistant messages before prepare while allowing continue, single post-processing, and zero-width user tails', async () => {
+    const errors = [];
+    let prepareCount = 0;
+    const localize = createLocalizer((fallback, key) => (
+        key === 'vertex_paygo.gemini4.prefill_unsupported'
+            ? 'Gemini 4 不支持模型预填充。'
+            : fallback
+    ));
+    const serverClient = {
+        prepare: async () => {
+            prepareCount += 1;
+            return {
+                proxyUrl: 'http://127.0.0.1:32145/proxy/ticket',
+                proxySecret: 'secret-token',
+                ticket: 'ticket-1',
+                nativeGemini4Models: ['gemini-4-argon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon'],
+            };
+        },
+    };
+    const hook = createRequestHook({
+        stateProvider: () => ({ tier: TIER.STANDARD, paygoOnly: false }),
+        serverClient,
+        origin: ORIGIN,
+        notifyError: message => errors.push(message),
+        localize,
+    });
+
+    const prefillReq = vertexData({
+        model: 'gemini-4-argon',
+        messages: [
+            { role: 'user', content: 'Hello' },
+            { role: 'assistant', content: '<thinking>' },
+        ],
+    });
+    assert.equal(hasUnsupportedGemini4Prefill(prefillReq), true);
+    await assert.rejects(hook(prefillReq), {
+        code: 'GEMINI4_PREFILL_UNSUPPORTED',
+        message: 'Gemini 4 不支持模型预填充。',
+    });
+    assert.equal(prepareCount, 0);
+    assert.match(prefillReq.reverse_proxy, /^vertex-paygo-blocked:/u);
+    assert.deepEqual(errors, ['Gemini 4 不支持模型预填充。']);
+
+    // Public API prepareTicket also blocks before calling serverClient.prepare.
+    const { api } = createPublicApi({
+        mode: 'server',
+        getState: () => ({ tier: TIER.STANDARD, paygoOnly: false }),
+        serverClient,
+        localize,
+    });
+    await assert.rejects(
+        api.prepareTicket({
+            chat_completion_source: 'makersuite',
+            model: 'gemini-4-carbon',
+            messages: [
+                { role: 'user', content: 'Hi' },
+                { role: 'assistant', content: 'Sure:' },
+            ],
+        }),
+        { code: 'GEMINI4_PREFILL_UNSUPPORTED', message: 'Gemini 4 不支持模型预填充。' },
+    );
+    assert.equal(prepareCount, 0);
+
+    // Continue requests are allowed.
+    const continueReq = vertexData({
+        model: 'gemini-4-argon',
+        type: 'continue',
+        messages: [
+            { role: 'user', content: 'Hello' },
+            { role: 'assistant', content: 'Partial reply' },
+        ],
+    });
+    assert.equal(hasUnsupportedGemini4Prefill(continueReq), false);
+    await hook(continueReq);
+    assert.equal(prepareCount, 1);
+
+    // Explicit continue_prefill is allowed.
+    const continuePrefillReq = vertexData({
+        model: 'gemini-4-hydrogen',
+        continue_prefill: true,
+        messages: [
+            { role: 'user', content: 'Hello' },
+            { role: 'assistant', content: 'Partial reply' },
+        ],
+    });
+    assert.equal(hasUnsupportedGemini4Prefill(continuePrefillReq), false);
+    await hook(continuePrefillReq);
+    assert.equal(prepareCount, 2);
+
+    // Prompt Post-Processing set to 'single' is allowed (server collapses into a single user message).
+    const singleReq = vertexData({
+        model: 'gemini-4-carbon',
+        custom_prompt_post_processing: ' SINGLE ',
+        messages: [
+            { role: 'user', content: 'Hello' },
+            { role: 'assistant', content: 'Prefill' },
+        ],
+    });
+    assert.equal(hasUnsupportedGemini4Prefill(singleReq), false);
+    await hook(singleReq);
+    assert.equal(prepareCount, 3);
+
+    // Trailing zero-width space user message has role 'user' and is allowed.
+    const zwUserReq = vertexData({
+        model: 'gemini-4-neon',
+        messages: [
+            { role: 'user', content: 'Hello' },
+            { role: 'assistant', content: 'Pseudo prefill' },
+            { role: 'user', content: '\u200b' },
+        ],
+    });
+    assert.equal(hasUnsupportedGemini4Prefill(zwUserReq), false);
+    await hook(zwUserReq);
+    assert.equal(prepareCount, 4);
+
+    // Non-Gemini-4 models ending with assistant are unaffected.
+    const gemini3Req = vertexData({
+        model: 'gemini-3.1-pro-preview',
+        messages: [
+            { role: 'user', content: 'Hello' },
+            { role: 'assistant', content: 'Prefill' },
+        ],
+    });
+    assert.equal(hasUnsupportedGemini4Prefill(gemini3Req), false);
+    await hook(gemini3Req);
+    assert.equal(prepareCount, 5);
+});
+
+test('localizeGemini4Response translates server GEMINI4_PREFILL_UNSUPPORTED responses', async () => {
+    const localize = createLocalizer((fallback, key) => (
+        key === 'vertex_paygo.gemini4.prefill_unsupported'
+            ? 'Gemini 4 不支持模型预填充（本地化）。'
+            : fallback
+    ));
+
+    const httpResponse = new Response(
+        JSON.stringify({
+            error: {
+                code: 'GEMINI4_PREFILL_UNSUPPORTED',
+                message: 'English fallback from server',
+            },
+        }),
+        { status: 400, headers: { 'content-type': 'application/json' } },
+    );
+    const localized = await localizeGemini4Response(httpResponse, localize);
+    assert.equal(localized.status, 400);
+    const body = await localized.json();
+    assert.equal(body.error.code, 'GEMINI4_PREFILL_UNSUPPORTED');
+    assert.equal(body.error.message, 'Gemini 4 不支持模型预填充（本地化）。');
+    assert.equal(body.message, 'Gemini 4 不支持模型预填充（本地化）。');
 });

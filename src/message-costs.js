@@ -151,6 +151,7 @@ export function createMessageCosts({
         entry.request.record = { ...clone(details), id: entry.request.id,
             status: 'pending', usage: null, createdAt: new Date().toISOString() };
         entry.hasUsageId = Boolean(usageId);
+        entry.finished = false;
         if (entry.message) storeEntry(entry);
         else reconcile();
     }

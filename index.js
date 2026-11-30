@@ -75,6 +75,7 @@ export async function init() {
     if (initialized) return;
     initialized = true;
 
+    let resetFetchBridge = null;
     try {
         if (isTauriTavern()) {
             try {
@@ -92,6 +93,18 @@ export async function init() {
             }
             return;
         }
+        const baseFetch = typeof globalThis.fetch === 'function'
+            ? globalThis.fetch.bind(globalThis)
+            : null;
+        let activeFetch = baseFetch;
+        if (baseFetch) {
+            globalThis.fetch = function vertexPayGoFetchBridge(input, init) {
+                return activeFetch.call(this, input, init);
+            };
+            resetFetchBridge = () => {
+                activeFetch = baseFetch;
+            };
+        }
         const context = globalThis.SillyTavern?.getContext?.();
         const localize = createLocalizer(
             typeof context?.translate === 'function'
@@ -102,7 +115,7 @@ export async function init() {
             throw new Error(localize('vertex_paygo.error.context_unavailable'));
         }
         const serverClient = createServerClient({
-            fetchImpl: globalThis.fetch.bind(globalThis),
+            fetchImpl: baseFetch ?? globalThis.fetch?.bind(globalThis),
             getRequestHeaders: context.getRequestHeaders,
         });
         clientLogger = createClientLogger({
@@ -191,11 +204,15 @@ export async function init() {
             localize,
         });
 
+        const transportTarget = baseFetch
+            ? { location: globalThis.location, fetch: baseFetch, SillyTavern: globalThis.SillyTavern }
+            : globalThis;
         const requestHook = installRequestTransport({
             context,
             stateProvider: controller.getState,
             serverClient,
             origin: globalThis.location.origin,
+            target: transportTarget,
             notifyError: message => notify('error', message),
             notifyWarning: message => notify('warning', message),
             logger: clientLogger,
@@ -205,6 +222,9 @@ export async function init() {
             messageCosts,
             onPrepared: publicApi.emitPrepared,
         });
+        if (baseFetch) {
+            activeFetch = transportTarget.fetch;
+        }
 
         const eventName = context.eventTypes.CHAT_COMPLETION_SETTINGS_READY;
         if (typeof context.eventSource.makeLast === 'function') {
@@ -240,6 +260,7 @@ export async function init() {
         modelPolicyRefreshTimer ??= setInterval(refreshModelPolicy, MODEL_POLICY_REFRESH_INTERVAL_MS);
         clientLogger.event('info', 'extension.init_ready', { phase: 'ready' });
     } catch (error) {
+        resetFetchBridge?.();
         uninstallPublicApi?.();
         uninstallPublicApi = null;
         publicApi?.destroy();

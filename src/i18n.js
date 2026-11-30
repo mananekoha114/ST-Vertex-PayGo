@@ -20,6 +20,7 @@ export const MESSAGES = Object.freeze({
     'vertex_paygo.gemini4.server_upgrade': 'Gemini 4 compatibility requires the updated server plugin. Update the server plugin and restart SillyTavern.',
     'vertex_paygo.multi_region.server_upgrade': 'Vertex AI multi-region “{region}” requires the updated server plugin. Update the server plugin and restart SillyTavern.',
     'vertex_paygo.gemini4.budget_exhausted': 'Gemini 4 used the whole output budget before writing any reply text. Thinking tokens count toward Max Response Length: raise it or lower the Reasoning Effort.',
+    'vertex_paygo.gemini4.prefill_unsupported': 'Gemini 4 does not support assistant prefill (ending the prompt with an Assistant message). Disable the trailing prefill entry in your preset, change its role to User/System, or set Prompt Post-Processing to Single user message.',
     'vertex_paygo.gemini4.no_output': 'Gemini 4 returned no reply text (reason: {reason}).',
     'vertex_paygo.gemini4.upstream_error': 'Google rejected the Gemini 4 request (HTTP {status}): {message}',
     'vertex_paygo.backup.open': 'Restore PayGo data',

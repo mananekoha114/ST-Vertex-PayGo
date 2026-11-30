@@ -447,3 +447,270 @@ test('transport preserves originalBaseUrl, propagates abort signal during prepar
     assert.equal(sent.length, 3);
     assert.deepEqual(errors, []);
 });
+
+function createTransportEventSource() {
+    const events = new Map();
+    const listFor = name => {
+        if (!events.has(name)) events.set(name, []);
+        return events.get(name);
+    };
+    return {
+        on(name, listener) { listFor(name).push(listener); },
+        makeFirst(name, listener) {
+            const list = listFor(name);
+            const idx = list.indexOf(listener);
+            if (idx > -1) list.splice(idx, 1);
+            list.unshift(listener);
+        },
+        makeLast(name, listener) {
+            const list = listFor(name);
+            const idx = list.indexOf(listener);
+            if (idx > -1) list.splice(idx, 1);
+            list.push(listener);
+        },
+        removeListener(name, listener) {
+            const list = events.get(name);
+            if (!list) return;
+            const idx = list.indexOf(listener);
+            if (idx > -1) list.splice(idx, 1);
+        },
+        emit(name, ...args) {
+            for (const listener of [...(events.get(name) ?? [])]) listener(...args);
+        },
+    };
+}
+
+test('native Gemini 4 transport coordinates signature preservation with streaming and non-streaming reasoning compatibility', async () => {
+    const sent = [];
+    const uiResets = [];
+    let saveCalls = 0;
+    const eventTypes = {
+        GENERATION_STARTED: 'generation_started',
+        CHAT_CHANGED: 'chat_id_changed',
+        MESSAGE_RECEIVED: 'message_received',
+    };
+    const eventSource = createTransportEventSource();
+    const context = {
+        chat: [],
+        getCurrentChatId: () => 'chat-g4',
+        eventTypes,
+        eventSource,
+        powerUserSettings: { reasoning: { auto_parse: false, prefix: '<thinking>', suffix: '</thinking>' } },
+        chatCompletionSettings: { vertexai_auth_mode: 'full', vertexai_region: 'global', extensions: {} },
+        extensionSettings: {},
+        substituteParams: value => value,
+        updateMessageBlock: () => {},
+        updateReasoningUI: (id, opts) => uiResets.push({ id, opts }),
+        saveChat: () => { saveCalls += 1; },
+    };
+
+    // Simulate host registerReasoningAppEvents listener (runs after makeFirst).
+    eventSource.on(eventTypes.MESSAGE_RECEIVED, idx => {
+        if (!context.powerUserSettings.reasoning.auto_parse) return;
+        const msg = context.chat[idx];
+        if (!msg || msg.extra?.reasoning) return;
+        const match = /^\s*<thinking>([\s\S]*?)<\/thinking>/u.exec(msg.mes);
+        if (!match) return;
+        msg.extra.reasoning = match[1].trim();
+        msg.extra.reasoning_type = 'parsed';
+        msg.mes = msg.mes.slice(match[0].length).trim();
+    });
+
+    const target = {
+        location: { origin },
+        fetch: async (input, init) => {
+            const body = JSON.parse(init.body);
+            sent.push({ url: String(input), body });
+            if (body.stream) {
+                return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\n', {
+                    status: 200,
+                    headers: { 'content-type': 'text/event-stream' },
+                });
+            }
+            return Response.json({
+                choices: [{ message: { content: 'ok' } }],
+                nativeGeminiSignature: 'st-vertex-paygo-text:v1:transport-sig',
+            });
+        },
+    };
+
+    const hook = installRequestTransport({
+        context,
+        target,
+        stateProvider: () => standard,
+        logger: { error() {} },
+        serverClient: {
+            prepare: async () => ({
+                proxyUrl: 'http://127.0.0.1:12345/proxy/ticket',
+                proxySecret: 'fake-token',
+                nativeGemini4: true,
+                nativeGeminiApiVersion: 2,
+                nativeGemini4Models: ['gemini-4-argon'],
+            }),
+        },
+    });
+
+    // 1. Non-streaming Mode 2: clears redundant native reasoning summary while keeping message.mes AND nativeGeminiSignature.
+    const nonStreamReq = { chat_completion_source: 'vertexai', model: 'gemini-4-argon', stream: false };
+    hook(nonStreamReq);
+    await target.fetch(endpoint, { method: 'POST', body: JSON.stringify(nonStreamReq) });
+    assert.match(sent[0].url, /\/api\/plugins\/vertex-paygo\/native-gemini\/generate$/u);
+    const mode2Mes = '<custom_thinking>\n自定义思考过程\n</custom_thinking>\n正文输出';
+    context.chat.push({
+        is_user: false,
+        mes: mode2Mes,
+        extra: { api: 'vertexai', model: 'gemini-4-argon', reasoning: 'Native model summary.', reasoning_type: 'model', reasoning_duration: 900, reasoning_signature: null },
+        swipe_id: 0,
+        swipe_info: [{ extra: { reasoning: 'Native model summary.', reasoning_type: 'model', reasoning_duration: 900, reasoning_signature: null } }],
+    });
+    eventSource.emit(eventTypes.MESSAGE_RECEIVED, 0);
+    assert.equal(context.chat[0].mes, mode2Mes);
+    assert.equal(context.chat[0].extra.reasoning, '');
+    assert.equal(context.chat[0].extra.reasoning_signature, 'st-vertex-paygo-text:v1:transport-sig');
+    assert.equal(context.chat[0].swipe_info[0].extra.reasoning, '');
+    assert.equal(context.chat[0].swipe_info[0].extra.reasoning_signature, 'st-vertex-paygo-text:v1:transport-sig');
+    assert.deepEqual(uiResets, [{ id: 0, opts: { reset: true } }]);
+    assert.equal(saveCalls, 1);
+
+    // 2. Streaming Mode 1: auto_parse overrides native part.thought via makeFirst + host listener.
+    context.powerUserSettings.reasoning.auto_parse = true;
+    const streamReq = { chat_completion_source: 'vertexai', model: 'gemini-4-argon', stream: true };
+    hook(streamReq);
+    await target.fetch(endpoint, { method: 'POST', body: JSON.stringify(streamReq) });
+    context.chat.push({
+        is_user: false,
+        mes: '<thinking>自定义流式思考</thinking>\n流式正文',
+        extra: { api: 'vertexai', model: 'gemini-4-argon', reasoning: 'Native model summary.', reasoning_type: 'model', reasoning_signature: 'stream-sig' },
+        swipe_id: 0,
+        swipe_info: [{ extra: { reasoning: 'Native model summary.', reasoning_signature: 'stream-sig' } }],
+    });
+    eventSource.emit(eventTypes.MESSAGE_RECEIVED, 1);
+    assert.equal(context.chat[1].mes, '流式正文');
+    assert.equal(context.chat[1].extra.reasoning, '自定义流式思考');
+    assert.equal(context.chat[1].extra.reasoning_type, 'parsed');
+    assert.equal(context.chat[1].extra.reasoning_signature, 'stream-sig');
+
+    // 3. Plain chat / native reasoning only: no custom CoT tags -> preserves native extra.reasoning and signature.
+    context.powerUserSettings.reasoning.auto_parse = false;
+    const nativeOnlyReq = { chat_completion_source: 'vertexai', model: 'gemini-4-argon', stream: false };
+    hook(nativeOnlyReq);
+    await target.fetch(endpoint, { method: 'POST', body: JSON.stringify(nativeOnlyReq) });
+    context.chat.push({
+        is_user: false,
+        mes: '普通剧情正文，无自定义思维链标签。',
+        extra: { api: 'vertexai', model: 'gemini-4-argon', reasoning: '原生模型思考摘要内容', reasoning_type: 'model', reasoning_duration: 1500, reasoning_signature: null },
+        swipe_id: 0,
+        swipe_info: [{ extra: { reasoning: '原生模型思考摘要内容', reasoning_signature: null } }],
+    });
+    eventSource.emit(eventTypes.MESSAGE_RECEIVED, 2);
+    assert.equal(context.chat[2].extra.reasoning, '原生模型思考摘要内容');
+    assert.equal(context.chat[2].extra.reasoning_signature, 'st-vertex-paygo-text:v1:transport-sig');
+});
+
+test('outer fetch wrapper matching /api/backends/chat-completions/generate works on top of installRequestTransport with 400 retry', async () => {
+    const backendCalls = [];
+    const wrapperSeenUrls = [];
+    const eventTypes = {
+        GENERATION_STARTED: 'generation_started',
+        CHAT_CHANGED: 'chat_id_changed',
+        MESSAGE_RECEIVED: 'message_received',
+    };
+    const eventSource = createTransportEventSource();
+    const context = {
+        chat: [],
+        getCurrentChatId: () => 'chat-outer-wrapper',
+        eventTypes,
+        eventSource,
+        powerUserSettings: { reasoning: { auto_parse: false } },
+        chatCompletionSettings: { extensions: {} },
+        extensionSettings: {},
+        updateReasoningUI: () => {},
+        saveChat: () => {},
+    };
+
+    const target = {
+        location: { origin },
+        fetch: async (input, init) => {
+            const payload = JSON.parse(init.body);
+            backendCalls.push({ url: String(input), payload });
+            if (backendCalls.length === 1) {
+                return Response.json({ error: { message: 'Custom payload format rejected' } }, { status: 400 });
+            }
+            return Response.json({
+                choices: [{ message: { content: '<custom_planning>retried</custom_planning>Hello' } }],
+                nativeGeminiSignature: 'st-vertex-paygo-text:v1:retry-sig',
+            });
+        },
+    };
+
+    // Inner layer: PayGo transport installed first (loading_order: 0).
+    const hook = installRequestTransport({
+        context,
+        target,
+        stateProvider: () => standard,
+        logger: { error() {} },
+        serverClient: {
+            prepare: async () => ({
+                proxyUrl: 'http://127.0.0.1:12345/proxy/ticket',
+                proxySecret: 'fake-token',
+                nativeGemini4: true,
+                nativeGeminiApiVersion: 2,
+                nativeGemini4Models: ['gemini-4-argon'],
+            }),
+        },
+    });
+
+    // Outer layer: third-party extension fetch wrapper installed on top of payGoFetch.
+    const innerFetch = target.fetch;
+    target.fetch = async function outerFetchWrapper(input, init) {
+        const url = typeof input === 'string' ? input : input.url;
+        wrapperSeenUrls.push(url);
+        if (!url.includes('/api/backends/chat-completions/generate')) {
+            return innerFetch.call(this, input, init);
+        }
+        const parsed = JSON.parse(init.body);
+        const injected = {
+            ...parsed,
+            messages: [...(parsed.messages ?? []), { role: 'user', content: '<custom_rule>extra prompt note</custom_rule>' }],
+        };
+        const firstRes = await innerFetch.call(this, input, { ...init, body: JSON.stringify(injected) });
+        if (firstRes.status === 400) {
+            const fallbackPayload = {
+                ...parsed,
+                messages: [{ role: 'user', content: 'single-turn fallback with <custom_rule>' }],
+            };
+            return innerFetch.call(this, input, { ...init, body: JSON.stringify(fallbackPayload) });
+        }
+        return firstRes;
+    };
+
+    const req = {
+        chat_completion_source: 'makersuite',
+        model: 'gemini-4-argon',
+        stream: false,
+        messages: [{ role: 'user', content: 'hi' }],
+    };
+    hook(req);
+    const finalRes = await target.fetch(endpoint, { method: 'POST', body: JSON.stringify(req) });
+    assert.equal(finalRes.ok, true);
+    assert.deepEqual(wrapperSeenUrls, [endpoint]);
+    assert.equal(backendCalls.length, 2);
+    assert.match(backendCalls[0].url, /\/api\/plugins\/vertex-paygo\/native-gemini\/generate$/u);
+    assert.match(backendCalls[1].url, /\/api\/plugins\/vertex-paygo\/native-gemini\/generate$/u);
+    assert.equal(backendCalls[0].payload.messages.at(-1).content, '<custom_rule>extra prompt note</custom_rule>');
+    assert.equal(backendCalls[1].payload.messages[0].content, 'single-turn fallback with <custom_rule>');
+
+    // Verify retry's 200 response properly armed both reasoning tracker and signature tracker.
+    const mes = '<custom_planning>retried</custom_planning>Hello';
+    context.chat.push({
+        is_user: false,
+        mes,
+        extra: { api: 'makersuite', model: 'gemini-4-argon', reasoning: 'Native model summary.', reasoning_type: 'model', reasoning_duration: 500, reasoning_signature: null },
+        swipe_id: 0,
+        swipe_info: [{ extra: { reasoning: 'Native model summary.', reasoning_signature: null } }],
+    });
+    eventSource.emit(eventTypes.MESSAGE_RECEIVED, 0);
+    assert.equal(context.chat[0].mes, mes);
+    assert.equal(context.chat[0].extra.reasoning, '');
+    assert.equal(context.chat[0].extra.reasoning_signature, 'st-vertex-paygo-text:v1:retry-sig');
+});

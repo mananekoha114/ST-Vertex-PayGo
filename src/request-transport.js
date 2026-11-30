@@ -8,6 +8,7 @@ import { normalizeState, requiresPlugin } from './state-machine.js';
 import { enrichGemini4ModelList, getGemini4RequestTarget, isNativeGemini4Request, localizeGemini4Response } from './gemini4-request.js';
 import { serverSupportsNativeGemini4 } from './gemini4-models.js';
 import { createGemini4SignatureTracker } from './gemini4-signatures.js';
+import { createGemini4ReasoningTracker } from './gemini4-reasoning.js';
 
 export const REQUEST_STATE_KEY = '__vertexPayGoRequestState';
 const REQUEST_STATE = REQUEST_STATE_KEY;
@@ -45,6 +46,8 @@ export function installRequestTransport({ context, stateProvider, target = globa
     const requestOptions = new WeakMap();
     const getHostContext = () => target.SillyTavern?.getContext?.() ?? context;
     const signatures = createGemini4SignatureTracker({ context,
+        getContext: getHostContext });
+    const reasoning = createGemini4ReasoningTracker({ context,
         getContext: getHostContext });
     // Presentation/telemetry must never prevent a generation or change its route.
     const observe = (method, ...args) => {
@@ -120,7 +123,9 @@ export function installRequestTransport({ context, stateProvider, target = globa
                 ? { region: resolveVertexRegion(data, getHostContext()?.chatCompletionSettings) } : {}),
         });
         const costToken = metadata?.messageCostToken;
-        const signatureToken = isNativeGemini4Request(data) ? signatures.capture(data, background) : null;
+        const isGemini4 = isNativeGemini4Request(data);
+        const signatureToken = isGemini4 ? signatures.capture(data, background) : null;
+        const reasoningToken = isGemini4 ? reasoning.capture(data, background) : null;
         let requestTarget = input;
         let nativeGemini4 = false;
         try {
@@ -172,6 +177,10 @@ export function installRequestTransport({ context, stateProvider, target = globa
             if (signatureToken) {
                 try { await signatures.observe(signatureToken, response); }
                 catch (error) { console.warn('[Vertex PayGo] Could not preserve the native Gemini signature.', error); }
+            }
+            if (reasoningToken && response?.ok) {
+                try { reasoning.arm(reasoningToken, response); }
+                catch (error) { console.warn('[Vertex PayGo] Could not arm Gemini 4 reasoning compatibility.', error); }
             }
             if (nativeGemini4) response = await localizeGemini4Response(response, hookOptions.localize);
             return costToken ? observe('response', costToken, response, signal) ?? response : response;

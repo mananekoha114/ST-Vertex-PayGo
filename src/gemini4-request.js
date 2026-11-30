@@ -28,6 +28,7 @@ export async function enrichGemini4ModelList(response) {
 
 const ERROR_KEYS = {
     GEMINI4_OUTPUT_BUDGET_EXHAUSTED: () => ['vertex_paygo.gemini4.budget_exhausted', {}],
+    GEMINI4_PREFILL_UNSUPPORTED: () => ['vertex_paygo.gemini4.prefill_unsupported', {}],
     NATIVE_GEMINI_EMPTY_RESPONSE: details => ['vertex_paygo.gemini4.no_output', { reason: details.reason ?? 'UNKNOWN' }],
     GEMINI4_UPSTREAM_HTTP_ERROR: details => (details.upstreamMessage || details.googleStatus) && Number.isInteger(details.upstreamStatus)
         ? ['vertex_paygo.gemini4.upstream_error', { status: details.upstreamStatus, message: details.upstreamMessage || details.googleStatus }]
@@ -90,6 +91,15 @@ export async function localizeGemini4Response(response, localize) {
 export function isNativeGemini4Request(data) {
     return isGoogleSource(data?.chat_completion_source)
         && isGemini4Model(data?.model);
+}
+
+export function hasUnsupportedGemini4Prefill(data) {
+    if (!isNativeGemini4Request(data)) return false;
+    if (data?.type === 'continue' || data?.continue_prefill) return false;
+    if (String(data?.custom_prompt_post_processing ?? '').trim().toLowerCase() === 'single') return false;
+    return Array.isArray(data?.messages)
+        && data.messages.length > 0
+        && data.messages.at(-1)?.role === 'assistant';
 }
 
 // Keep Request headers, credentials and cancellation when only its destination

@@ -15,6 +15,7 @@ import {
     VERTEX_SOURCE,
 } from './constants.js';
 import { getSafeErrorContext } from './client-logger.js';
+import { hasUnsupportedGemini4Prefill } from './gemini4-request.js';
 import { createLocalizer, localizeError, localizeSupport, localizeValidation } from './i18n.js';
 import { requiresPlugin, validatePluginState } from './state-machine.js';
 
@@ -199,6 +200,12 @@ export function createRequestHook({
             });
             if (!validation.ok) {
                 throw new PayGoRequestError(localizeValidation(localize, validation, state), validation.code);
+            }
+            if (hasUnsupportedGemini4Prefill(generateData)) {
+                throw new PayGoRequestError(
+                    localize('vertex_paygo.gemini4.prefill_unsupported'),
+                    'GEMINI4_PREFILL_UNSUPPORTED',
+                );
             }
             if (validation.warning) {
                 const warningKey = `${source}:${validation.support?.level ?? 'warning'}:${String(generateData.model ?? '').trim().toLowerCase()}`;

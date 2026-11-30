@@ -19,7 +19,7 @@ import {
 } from './constants.js';
 import { createLocalizer, localizeValidation } from './i18n.js';
 import { serverSupportsNativeGemini4 } from './gemini4-models.js';
-import { isNativeGemini4Request } from './gemini4-request.js';
+import { hasUnsupportedGemini4Prefill, isNativeGemini4Request } from './gemini4-request.js';
 import { buildPreparePayload, PayGoRequestError, resolveVertexRegion } from './request-hook.js';
 import { normalizeState, requiresPlugin, validatePluginState } from './state-machine.js';
 
@@ -167,6 +167,12 @@ export function createPublicApi({
         });
         if (!validation.ok) {
             throw new PayGoRequestError(localizeValidation(localize, validation, requestedState), validation.code);
+        }
+        if (hasUnsupportedGemini4Prefill(data)) {
+            throw new PayGoRequestError(
+                localize('vertex_paygo.gemini4.prefill_unsupported'),
+                'GEMINI4_PREFILL_UNSUPPORTED',
+            );
         }
 
         const usageChatId = chatId !== undefined ? chatId : (captureUsageContext?.() ?? null);

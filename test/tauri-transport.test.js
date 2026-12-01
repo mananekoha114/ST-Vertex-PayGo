@@ -233,13 +233,13 @@ test('nested native preset parameters select state before a delayed host source 
     transport.destroy();
 });
 
-test('final metadata updates stream and model while preserving a null chat snapshot', async () => {
+test('final metadata updates stream and model while preserving a null chat snapshot and recording unscoped usage', async () => {
     let chatId = null;
-    let observed = 0;
-    let failure = 0;
+    const observed = [];
+    const failures = [];
     const usageClient = {
-        observeResponse() { observed += 1; },
-        recordFailure() { failure += 1; },
+        observeResponse(response, metadata) { observed.push(metadata); return response; },
+        recordFailure(metadata, error) { failures.push({ metadata, error }); },
     };
     const f = setup({ usageClient, state: { tier: TIER.FLEX, paygoOnly: false },
         captureUsageContext: () => chatId });
@@ -253,8 +253,33 @@ test('final metadata updates stream and model while preserving a null chat snaps
         method: 'POST', body: JSON.stringify({ ...data, stream: true }),
     });
     await f.target.fetch(input);
-    assert.equal(observed, 0);
-    assert.equal(failure, 0);
+    assert.equal(observed.length, 1);
+    assert.equal(observed[0].chatId, null);
+    assert.equal(observed[0].stream, true);
+    assert.equal(observed[0].requestOrigin, 'background');
+    assert.equal(failures.length, 0);
+
+    // Unscoped failures are also recorded with chatId: null.
+    const failingTarget = {
+        location: { origin },
+        fetch: async () => { throw Object.assign(new Error('offline'), { code: 'NETWORK_OFFLINE' }); },
+    };
+    const failTransport = installTauriTransport({
+        context: {},
+        target: failingTarget,
+        yaml,
+        stateProvider: () => ({ tier: TIER.FLEX, paygoOnly: false }),
+        usageClient,
+        captureUsageContext: () => null,
+    });
+    await assert.rejects(
+        failingTarget.fetch(endpoint, { method: 'POST', body: JSON.stringify(request(VERTEX_SOURCE)) }),
+        { code: 'NETWORK_OFFLINE' },
+    );
+    assert.equal(failures.length, 1);
+    assert.equal(failures[0].metadata.chatId, null);
+    assert.equal(failures[0].metadata.requestOrigin, 'background');
+    failTransport.destroy();
 });
 
 test('tauri background requests inherit saved multi-region settings, price profile api-url, and block explicit Express on us/eu', async () => {
@@ -334,6 +359,165 @@ test('tauri background requests inherit saved multi-region settings, price profi
         }),
         { code: 'MULTI_REGION_REQUIRES_FULL_AUTH' },
     );
+
+    transport.destroy();
+});
+
+test('resolves credentialId, sanitized credentialLabel, and requestOrigin across priority levels', async () => {
+    const observed = [];
+    const usageClient = {
+        observeResponse(response, metadata) { observed.push(metadata); return response; },
+        recordFailure() {},
+    };
+    const longLabel = '  ' + 'A'.repeat(150) + '  ';
+    const profiles = {
+        proxyProf: {
+            id: 'p-proxy',
+            name: 'Proxy Prof',
+            mode: 'cc',
+            api: VERTEX_SOURCE,
+            reverse_proxy: 'https://user:topsecret@proxy.example.com:8443/v1/gemini/?api_key=leak#frag',
+            proxy_password: 'super-secret-password',
+        },
+        secretProf: {
+            id: 'p-sec',
+            name: 'Backup Key Profile',
+            mode: 'cc',
+            api: AI_STUDIO_SOURCE,
+            'secret-id': 'key-2',
+        },
+        plainProf: {
+            id: 'p-plain',
+            name: 'Plain Vertex Profile',
+            mode: 'cc',
+            api: VERTEX_SOURCE,
+        },
+    };
+    let chatId = 'chat-1';
+    const target = {
+        location: { origin },
+        fetch: async (_input, init) => new Response(init.body, { headers: { 'content-type': 'application/json' } }),
+    };
+    const context = {
+        chatCompletionSettings: { vertexai_auth_mode: 'express' },
+        secret_state: {
+            api_key_makersuite: [
+                { id: 'key-1', label: 'Primary Studio Key', active: true },
+                { id: 'key-2', label: longLabel, active: false },
+                { id: 'key-raw', label: 'AIzaSyD1234567890123456789012345', active: false },
+            ],
+            vertexai_service_account_json: [
+                { id: 'sa-1', label: 'Prod SA', active: true },
+            ],
+            api_key_vertexai: [
+                { id: 'vk-1', label: 'Express Vertex Key', active: true },
+            ],
+        },
+        extensionSettings: {
+            connectionManager: {
+                selectedProfile: 'p-plain',
+                profiles: [profiles.plainProf],
+                modelTargets: [
+                    {
+                        id: 'mt-story',
+                        name: 'Story Agent',
+                        kind: 'tauritavern.modelTarget',
+                        mode: 'cc',
+                        api: VERTEX_SOURCE,
+                        model: 'gemini-2.5-pro',
+                        'api-url': 'global',
+                    },
+                ],
+            },
+        },
+        ChatCompletionService: {
+            async sendRequest(data) {
+                return target.fetch(endpoint, { method: 'POST', body: JSON.stringify(data) });
+            },
+        },
+        ConnectionManagerRequestService: {
+            getProfile: id => profiles[id] ?? null,
+            async sendRequest(profileId, _prompt, _maxTokens, _custom, overridePayload) {
+                const p = profiles[profileId];
+                return target.fetch(endpoint, {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        chat_completion_source: p.api,
+                        model: 'gemini-2.0-flash',
+                        vertexai_region: 'global',
+                        ...overridePayload,
+                    }),
+                });
+            },
+        },
+    };
+    const transport = installTauriTransport({
+        context,
+        target,
+        yaml,
+        usageClient,
+        captureUsageContext: () => chatId,
+        stateProvider: () => ({ tier: TIER.STANDARD, paygoOnly: false }),
+    });
+
+    // 1. Priority 1: reverse_proxy strips userinfo/query/hash/trailing slash and never records proxy_password.
+    await context.ConnectionManagerRequestService.sendRequest('proxyProf', 'hi', 16);
+    assert.equal(observed.at(-1).credentialId, 'proxy:https://proxy.example.com:8443/v1/gemini');
+    assert.equal(observed.at(-1).credentialLabel, 'proxy.example.com:8443/v1/gemini');
+    assert.equal(observed.at(-1).requestOrigin, 'chat-background');
+    assert.doesNotMatch(JSON.stringify(observed.at(-1)), /topsecret|super-secret-password|api_key=leak|frag/);
+
+    // 2. Priority 2: explicit secret_id on profile + sanitized/truncated 120-char label.
+    await context.ConnectionManagerRequestService.sendRequest('secretProf', 'hi', 16);
+    assert.equal(observed.at(-1).credentialId, 'secret:api_key_makersuite:key-2');
+    assert.equal(observed.at(-1).credentialLabel, 'A'.repeat(120));
+    assert.equal(observed.at(-1).requestOrigin, 'chat-background');
+
+    // 2b. Priority 2: explicit data.secret_id with raw API key pasted as label is scrubbed to null.
+    const rawLabelReq = request(AI_STUDIO_SOURCE, { secret_id: 'key-raw' });
+    transport(rawLabelReq);
+    await target.fetch(endpoint, { method: 'POST', body: JSON.stringify(rawLabelReq) });
+    assert.equal(observed.at(-1).credentialId, 'secret:api_key_makersuite:key-raw');
+    assert.equal(observed.at(-1).credentialLabel, null);
+    assert.equal(observed.at(-1).requestOrigin, 'chat');
+
+    // 2c. Priority 2: vertexai full authMode picks vertexai_service_account_json.
+    const fullSaReq = request(VERTEX_SOURCE, { vertexai_auth_mode: 'full', secret_id: 'sa-1' });
+    transport(fullSaReq);
+    await target.fetch(endpoint, { method: 'POST', body: JSON.stringify(fullSaReq) });
+    assert.equal(observed.at(-1).credentialId, 'secret:vertexai_service_account_json:sa-1');
+    assert.equal(observed.at(-1).credentialLabel, 'Prod SA');
+
+    // 3. Priority 3: active entry in context.secret_state[secretKey].
+    const activeReq = request(AI_STUDIO_SOURCE);
+    transport(activeReq);
+    await target.fetch(endpoint, { method: 'POST', body: JSON.stringify(activeReq) });
+    assert.equal(observed.at(-1).credentialId, 'secret:api_key_makersuite:key-1');
+    assert.equal(observed.at(-1).credentialLabel, 'Primary Studio Key');
+
+    // 4a. Priority 4: matched Tauri modelTarget when no active secret_state exists.
+    context.secret_state = {};
+    const targetReq = request(VERTEX_SOURCE, { model: 'gemini-2.5-pro', vertexai_region: 'global' });
+    transport(targetReq);
+    await target.fetch(endpoint, { method: 'POST', body: JSON.stringify(targetReq) });
+    assert.equal(observed.at(-1).credentialId, 'target:mt-story');
+    assert.equal(observed.at(-1).credentialLabel, 'Agent · Story Agent');
+
+    // 4b. Priority 4: ConnectionManager profile preserved across target.fetch when body omits profile ID.
+    chatId = null;
+    await context.ConnectionManagerRequestService.sendRequest('plainProf', 'hi', 16);
+    assert.equal(observed.at(-1).credentialId, 'profile:p-plain');
+    assert.equal(observed.at(-1).credentialLabel, 'Plain Vertex Profile');
+    assert.equal(observed.at(-1).chatId, null);
+    assert.equal(observed.at(-1).requestOrigin, 'background');
+
+    // 5. Priority 5: fallback default:<source>:<authMode || 'default'>.
+    context.extensionSettings.connectionManager = {};
+    const fallbackReq = request(VERTEX_SOURCE, { vertexai_auth_mode: 'full' });
+    await context.ChatCompletionService.sendRequest(fallbackReq);
+    assert.equal(observed.at(-1).credentialId, 'default:vertexai:full');
+    assert.equal(observed.at(-1).credentialLabel, null);
+    assert.equal(observed.at(-1).requestOrigin, 'background');
 
     transport.destroy();
 });

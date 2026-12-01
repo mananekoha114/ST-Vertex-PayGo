@@ -6,7 +6,17 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { calculateCacheHitRate, estimateRecord, normalizePrice, priceKey, summarizeUsage } from '../src/cost-model.js';
+import {
+    UNASSIGNED_CREDENTIAL_ID,
+    calculateCacheHitRate,
+    estimateRecord,
+    filterRecordsByTimeRange,
+    normalizePrice,
+    priceKey,
+    resolveTimeRange,
+    summarizeByCredential,
+    summarizeUsage,
+} from '../src/cost-model.js';
 
 const price = { input: 2, cachedInput: .5, output: 10 };
 
@@ -141,14 +151,174 @@ test('current prices can estimate old records but mismatched traffic tiers canno
 
 test('summary deduplicates record ids and counts unpriced and partial records', () => {
     const records = [
-        { id: 'a', source: 'vertexai', model: 'm', tier: 'standard', status: 'complete', price, usage: { promptTokenCount: 10, cachedContentTokenCount: 3, candidatesTokenCount: 2 } },
-        { id: 'a', source: 'vertexai', model: 'm', tier: 'standard', status: 'complete', price, usage: { promptTokenCount: 999, candidatesTokenCount: 999 } },
+        { id: 'a', source: 'vertexai', model: 'm', tier: 'standard', status: 'complete', price, usage: { promptTokenCount: 10, cachedContentTokenCount: 3, candidatesTokenCount: 2, thoughtsTokenCount: 4 } },
+        { id: 'a', source: 'vertexai', model: 'm', tier: 'standard', status: 'complete', price, usage: { promptTokenCount: 999, candidatesTokenCount: 999, thoughtsTokenCount: 999 } },
         { id: 'b', source: 'vertexai', model: 'x', tier: 'standard', status: 'pending', usage: { promptTokenCount: 5, candidatesTokenCount: 1 } },
     ];
     const result = summarizeUsage(records);
     assert.equal(result.requestCount, 2);
+    assert.equal(result.promptTokenCount, 15);
     assert.equal(result.cachedTokenCount, 3);
+    assert.equal(result.outputTokenCount, 3);
+    assert.equal(result.thoughtsTokenCount, 4);
     assert.equal(result.cacheHitRate, .2);
     assert.equal(result.unpricedCount, 1);
     assert.equal(result.incompleteCount, 1);
+});
+
+test('resolveTimeRange resolves presets and validates custom local date bounds', () => {
+    const anchor = new Date(2026, 4, 15, 14, 30, 0, 0).getTime();
+
+    assert.deepEqual(resolveTimeRange({ preset: 'all', now: anchor }), {
+        ok: true, preset: 'all', fromMs: null, toMs: null,
+    });
+
+    const today = resolveTimeRange({ preset: 'today', now: anchor });
+    assert.equal(today.ok, true);
+    assert.equal(today.fromMs, new Date(2026, 4, 15, 0, 0, 0, 0).getTime());
+    assert.equal(today.toMs, new Date(2026, 4, 15, 23, 59, 59, 999).getTime());
+
+    const last7d = resolveTimeRange({ preset: 'last7d', now: anchor });
+    assert.equal(last7d.ok, true);
+    assert.equal(last7d.fromMs, new Date(2026, 4, 9, 0, 0, 0, 0).getTime());
+    assert.equal(last7d.toMs, new Date(2026, 4, 15, 23, 59, 59, 999).getTime());
+
+    const month = resolveTimeRange({ preset: 'month', now: anchor });
+    assert.equal(month.ok, true);
+    assert.equal(month.fromMs, new Date(2026, 4, 1, 0, 0, 0, 0).getTime());
+    assert.equal(month.toMs, new Date(2026, 4, 15, 23, 59, 59, 999).getTime());
+
+    const customBoth = resolveTimeRange({ preset: 'custom', startDate: '2026-05-01', endDate: '2026-05-10' });
+    assert.deepEqual(customBoth, {
+        ok: true,
+        preset: 'custom',
+        fromMs: new Date(2026, 4, 1, 0, 0, 0, 0).getTime(),
+        toMs: new Date(2026, 4, 10, 23, 59, 59, 999).getTime(),
+    });
+
+    assert.deepEqual(resolveTimeRange({ preset: 'custom', startDate: '2026-05-01', endDate: '' }), {
+        ok: true, preset: 'custom', fromMs: new Date(2026, 4, 1, 0, 0, 0, 0).getTime(), toMs: null,
+    });
+    assert.deepEqual(resolveTimeRange({ preset: 'custom', startDate: '', endDate: '2026-05-10' }), {
+        ok: true, preset: 'custom', fromMs: null, toMs: new Date(2026, 4, 10, 23, 59, 59, 999).getTime(),
+    });
+    assert.deepEqual(resolveTimeRange({ preset: 'custom', startDate: '', endDate: '' }), {
+        ok: true, preset: 'custom', fromMs: null, toMs: null,
+    });
+    assert.deepEqual(resolveTimeRange({ preset: 'custom', startDate: '2026-02-30', endDate: '2026-03-01' }), {
+        ok: false, preset: 'custom', error: 'invalid_date', fromMs: null, toMs: null,
+    });
+    assert.deepEqual(resolveTimeRange({ preset: 'custom', startDate: 'not-a-date' }), {
+        ok: false, preset: 'custom', error: 'invalid_date', fromMs: null, toMs: null,
+    });
+    assert.deepEqual(resolveTimeRange({ preset: 'custom', startDate: '2026-05-10', endDate: '2026-05-01' }), {
+        ok: false, preset: 'custom', error: 'range_inverted', fromMs: null, toMs: null,
+    });
+});
+
+test('filterRecordsByTimeRange handles unbounded copies and inclusive timestamps', () => {
+    const records = [
+        { id: 'r1', createdAt: '2026-05-01T00:00:00.000Z' },
+        { id: 'r2', createdAt: '2026-05-05T12:00:00.000Z' },
+        { id: 'r3', createdAt: '2026-05-10T23:59:59.999Z' },
+        { id: 'r4', createdAt: 'invalid' },
+        null,
+    ];
+    const all = filterRecordsByTimeRange(records);
+    assert.equal(all.length, 4);
+    assert.notEqual(all, records);
+
+    const bounded = filterRecordsByTimeRange(records, {
+        fromMs: Date.parse('2026-05-01T00:00:00.000Z'),
+        toMs: Date.parse('2026-05-05T12:00:00.000Z'),
+    });
+    assert.deepEqual(bounded.map(r => r.id), ['r1', 'r2']);
+});
+
+test('summarizeByCredential deduplicates, groups, counts origins, picks latest metadata, and sorts', () => {
+    const records = [
+        {
+            id: 'cred-a-1',
+            credentialId: 'secret:api_key_makersuite:k1',
+            credentialLabel: 'Old Label',
+            source: 'makersuite',
+            chatId: 'chat-1',
+            createdAt: '2026-05-01T00:00:00.000Z',
+            status: 'complete',
+            price,
+            usage: { promptTokenCount: 100, candidatesTokenCount: 10 },
+        },
+        {
+            id: 'cred-a-1',
+            credentialId: 'secret:api_key_makersuite:k1',
+            credentialLabel: 'Duplicate Should Be Ignored',
+            source: 'makersuite',
+            chatId: 'chat-1',
+            createdAt: '2026-05-02T00:00:00.000Z',
+            status: 'complete',
+            price,
+            usage: { promptTokenCount: 999_999, candidatesTokenCount: 999_999 },
+        },
+        {
+            id: 'cred-a-2',
+            credentialId: 'secret:api_key_makersuite:k1',
+            credentialLabel: 'New Label',
+            source: 'makersuite',
+            chatId: null,
+            requestOrigin: 'bridge',
+            createdAt: '2026-05-03T00:00:00.000Z',
+            status: 'complete',
+            price,
+            usage: { promptTokenCount: 200, candidatesTokenCount: 50 },
+        },
+        {
+            id: 'cred-b-1',
+            credentialId: 'secret:api_key_vertexai:v1',
+            credentialLabel: 'Vertex High Spend',
+            source: 'vertexai',
+            chatId: 'chat-1',
+            requestOrigin: 'chat-background',
+            createdAt: '2026-05-04T00:00:00.000Z',
+            status: 'complete',
+            price,
+            usage: { promptTokenCount: 1000, candidatesTokenCount: 500 },
+        },
+        {
+            id: 'legacy-1',
+            chatId: null,
+            source: 'vertexai',
+            createdAt: '2026-05-02T00:00:00.000Z',
+            status: 'complete',
+            usage: { promptTokenCount: 50, candidatesTokenCount: 5 },
+        },
+    ];
+
+    const result = summarizeByCredential(records);
+    assert.equal(result.total.requestCount, 4);
+    assert.deepEqual(
+        result.groups.map(g => g.credentialId),
+        ['secret:api_key_vertexai:v1', 'secret:api_key_makersuite:k1', UNASSIGNED_CREDENTIAL_ID],
+    );
+
+    const makersuiteGroup = result.groups[1];
+    assert.equal(makersuiteGroup.credentialLabel, 'New Label');
+    assert.equal(makersuiteGroup.source, 'makersuite');
+    assert.deepEqual(makersuiteGroup.originCounts, {
+        chat: 1,
+        'chat-background': 0,
+        background: 0,
+        bridge: 1,
+    });
+    assert.equal(makersuiteGroup.summary.requestCount, 2);
+    assert.equal(makersuiteGroup.summary.promptTokenCount, 300);
+    assert.equal(makersuiteGroup.summary.outputTokenCount, 60);
+
+    const unassignedGroup = result.groups[2];
+    assert.equal(unassignedGroup.credentialLabel, null);
+    assert.deepEqual(unassignedGroup.originCounts, {
+        chat: 0,
+        'chat-background': 0,
+        background: 1,
+        bridge: 0,
+    });
 });

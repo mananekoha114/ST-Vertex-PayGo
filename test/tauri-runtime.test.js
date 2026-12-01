@@ -26,11 +26,14 @@ test('native bootstrap, UI, fetch, streaming ledger and teardown work together w
     const response = await target.fetch('/api/backends/chat-completions/generate', { method: 'POST', body: JSON.stringify(data) });
     assert.match(await response.text(), /private answer/);
     await runtime.usageClient.flush();
-    const records = [...store.files.values()];
+    const records = [...store.files.entries()].filter(([key]) => key.startsWith('vertex-paygo/chat-')).map(([, value]) => value);
     assert.equal(records.length, 1);
     assert.equal(records[0].tier, 'flex');
     assert.equal(records[0].usage.thoughtsTokenCount, 2);
     assert.equal(records[0].usage.cachedContentTokenCount, 4);
+    assert.equal(records[0].requestOrigin, 'chat');
+    assert.ok(records[0].credentialId);
+    assert.deepEqual(store.files.get('vertex-paygo/ledger-meta/index'), { chatIds: [records[0].chatId], hasUnscoped: false });
     assert.doesNotMatch(JSON.stringify(records), /private prompt|private answer/);
     assert.equal(yaml.parse(requests[0].data.custom_include_headers)['X-Vertex-AI-LLM-Shared-Request-Type'], 'flex');
     assert.equal(requests[0].data.reverse_proxy, undefined);
@@ -53,7 +56,7 @@ test('native non-streaming usage stays consumable and is explicitly marked appro
     const response = await target.fetch('/api/backends/chat-completions/generate', { method: 'POST', body: JSON.stringify(data) });
     assert.deepEqual(await response.json(), original);
     await runtime.usageClient.flush();
-    const [record] = [...store.files.values()];
+    const [record] = [...store.files.entries()].filter(([key]) => key.startsWith('vertex-paygo/chat-')).map(([, value]) => value);
     assert.equal(record.usageAccuracy, 'tauri-normalized');
     assert.equal(record.usage.cachedContentTokenCount, 30);
     assert.equal(record.usage.thoughtsTokenCount, undefined);
@@ -95,7 +98,7 @@ test('native runtime binds a foreground reply to normalized usage and restores i
         await context.eventSource.emit('message', 1, 'normal');
         await runtime.usageClient.flush();
         await tracker.refresh();
-        const [record] = [...store.files.values()];
+        const [record] = [...store.files.entries()].filter(([key]) => key.startsWith('vertex-paygo/chat-')).map(([, value]) => value);
         const snapshot = getMessageCost(reply);
         assert.equal(snapshot.requests.length, 1);
         assert.equal(snapshot.requests[0].id, record.id);
@@ -157,4 +160,105 @@ test('capability gate accepts optional reads without requiring a second storage 
     const context = nativeContext();
     const store = { setJson() {}, tryGetJson() {}, listKeys() {} };
     assert.equal(assertTauriCapabilities(context, { api: { extension: { store }, llmConnections: { save() {} } } }), store);
+});
+
+test('initTauriTavern wires known conversations into usage client and cost UI, and stays compatible with legacy costContext mocks', async () => {
+    const context = nativeContext();
+    context.characters = [{ avatar: 'alice.png', name: 'Alice' }];
+    context.extensionSettings['vertex-paygo-costs'] = {
+        conversations: {
+            [JSON.stringify(['character', 'alice.png', 'old-chat'])]: 'legacy-chat-1',
+        },
+        prices: {},
+    };
+    const documentRef = nativeDocument();
+    const store = nativeStore();
+    await store.setJson({
+        namespace: 'vertex-paygo',
+        table: 'chat-legacy-chat-1',
+        key: 'old-req-1',
+        value: {
+            id: 'old-req-1',
+            chatId: 'legacy-chat-1',
+            source: 'vertexai',
+            model: 'gemini-2.5-flash',
+            tier: 'standard',
+            status: 'complete',
+            createdAt: '2026-09-20T00:00:00.000Z',
+            usage: { promptTokenCount: 10, candidatesTokenCount: 5 },
+        },
+    });
+    let capturedCostUiOptions = null;
+    const target = {
+        document: documentRef,
+        location: { origin: 'http://tauri.localhost' },
+        fetch: async () => Response.json({}),
+        __TAURITAVERN__: { ready: Promise.resolve(), api: { extension: { store }, llmConnections: { save: async () => {} } } },
+        setInterval: () => 1,
+        clearInterval() {},
+    };
+    const runtime = await initTauriTavern({
+        target,
+        getContext: () => context,
+        loadLibrary: async () => ({ yaml }),
+        factories: {
+            refreshPolicy: async () => ({ changed: false }),
+            costUi(options) {
+                capturedCostUiOptions = options;
+                return { destroy() {} };
+            },
+        },
+    });
+    try {
+        const listed = capturedCostUiOptions.listConversations();
+        assert.equal(listed.length, 1);
+        assert.equal(listed[0].chatId, 'legacy-chat-1');
+        assert.equal(listed[0].ownerName, 'Alice');
+
+        const catalog = await runtime.usageClient.readUsageCatalog();
+        assert.equal(catalog.ok, true);
+        assert.deepEqual(catalog.conversations, [{
+            chatId: 'legacy-chat-1',
+            requestCount: 1,
+            lastCreatedAt: '2026-09-20T00:00:00.000Z',
+        }]);
+    } finally {
+        runtime.destroy();
+    }
+
+    // Compatible with mocked costContext factory that omits listConversations().
+    let legacyCostUiOptions = null;
+    const runtimeLegacyMock = await initTauriTavern({
+        target,
+        getContext: () => context,
+        loadLibrary: async () => ({ yaml }),
+        factories: {
+            refreshPolicy: async () => ({ changed: false }),
+            costContext: () => ({
+                getChatId: () => 'c1',
+                getPrices: () => ({}),
+                getPriceInfo: () => ({}),
+                setPrice() {},
+                resetPrice() {},
+                captureUsageContext: () => 'c1',
+                getUsagePrice: () => null,
+                getMessageCostPlacement: () => 'avatar',
+                setMessageCostPlacement() {},
+                getMessageCostRecentCount: () => 20,
+                setMessageCostRecentCount() {},
+                destroy() {},
+            }),
+            costUi(options) {
+                legacyCostUiOptions = options;
+                return { destroy() {} };
+            },
+        },
+    });
+    try {
+        assert.deepEqual(legacyCostUiOptions.listConversations(), []);
+        const catalog = await runtimeLegacyMock.usageClient.readUsageCatalog();
+        assert.equal(catalog.ok, true);
+    } finally {
+        runtimeLegacyMock.destroy();
+    }
 });

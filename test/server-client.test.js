@@ -65,7 +65,7 @@ test('usage is read by conversation using authenticated no-store GET', async () 
             return jsonResponse({ ok: true, records: [{ id: 'request-1', chatId: 'conversation-1' }] });
         } });
     assert.equal((await client.readUsage('conversation-1')).records.length, 1);
-    assert.equal(request.url, '/api/plugins/vertex-paygo/usage?chatId=conversation-1');
+    assert.equal(request.url, '/api/plugins/vertex-paygo/usage?scope=chat&chatId=conversation-1');
     assert.equal(request.options.headers['X-CSRF-Token'], 'fixture');
     assert.equal(request.options.cache, 'no-store');
     await assert.rejects(client.readUsage('../other-user'), TypeError);
@@ -516,4 +516,153 @@ test('readUsage supports server-aligned chatId, batched ids lookup, signal abort
         client.readUsage('chat.1', { ids: ['req-0'], signal: controller.signal }),
         error => error?.name === 'AbortError' && !(error instanceof ServerPluginError),
     );
+});
+
+test('readUsage supports time range, credential scope, 50-page cap, and old-server fallback error', async () => {
+    const urls = [];
+    const client = createServerClient({
+        fetchImpl: async url => {
+            urls.push(url);
+            return jsonResponse({ ok: true, records: [{ id: 'rec-1' }], nextCursor: null });
+        },
+    });
+
+    await client.readUsage('chat-1', { from: 1700000000000, to: 1700086400000 });
+    assert.equal(
+        urls[0],
+        '/api/plugins/vertex-paygo/usage?scope=chat&chatId=chat-1&from=1700000000000&to=1700086400000',
+    );
+
+    // When ids are provided, from/to are omitted from the ids lookup request.
+    await client.readUsage('chat-1', { ids: ['rec-1'], from: 1700000000000, to: 1700086400000 });
+    assert.equal(urls[1], '/api/plugins/vertex-paygo/usage?scope=chat&chatId=chat-1&ids=rec-1');
+
+    // Credential scope with optional credentialId and time bounds.
+    await client.readUsage({
+        scope: 'credential',
+        credentialId: 'secret:api_key_makersuite:k1',
+        from: 1000,
+        to: 2000,
+    });
+    assert.equal(
+        urls[2],
+        '/api/plugins/vertex-paygo/usage?scope=credential&credentialId=secret%3Aapi_key_makersuite%3Ak1&from=1000&to=2000',
+    );
+
+    await client.readUsage({ scope: 'credential' });
+    assert.equal(urls[3], '/api/plugins/vertex-paygo/usage?scope=credential');
+
+    await assert.rejects(client.readUsage({ scope: 'unknown' }), TypeError);
+    await assert.rejects(client.readUsage({ scope: 'credential', credentialId: 'bad\nkey' }), TypeError);
+
+    // Pagination caps at 50 pages and marks truncated when nextCursor still remains.
+    let pageCalls = 0;
+    const pagedClient = createServerClient({
+        fetchImpl: async () => {
+            pageCalls += 1;
+            return jsonResponse({
+                ok: true,
+                records: [{ id: `p-${pageCalls}` }],
+                nextCursor: `cursor-${pageCalls}`,
+            });
+        },
+    });
+    const paged = await pagedClient.readUsage({ scope: 'credential' });
+    assert.equal(pageCalls, 50);
+    assert.equal(paged.records.length, 50);
+    assert.equal(paged.truncated, true);
+
+    // Older server rejecting scope=credential with HTTP 400 maps to CREDENTIAL_USAGE_UNSUPPORTED.
+    for (const serverCode of ['INVALID_PREPARE_REQUEST', 'INVALID_USAGE_QUERY']) {
+        const oldServer = createServerClient({
+            fetchImpl: async () => jsonResponse({ code: serverCode, message: 'chatId required' }, { ok: false, status: 400 }),
+        });
+        await assert.rejects(
+            oldServer.readUsage({ scope: 'credential' }),
+            error => error instanceof ServerPluginError && error.code === 'CREDENTIAL_USAGE_UNSUPPORTED',
+        );
+    }
+});
+
+test('readUsageCatalog fetches catalog with range params and maps old-server 400', async () => {
+    const urls = [];
+    const client = createServerClient({
+        fetchImpl: async url => {
+            urls.push(url);
+            return jsonResponse({
+                ok: true,
+                conversations: [{ chatId: 'c1', requestCount: 3, lastCreatedAt: '2026-05-01T00:00:00.000Z' }],
+                credentials: [{ credentialId: 'secret:api_key_makersuite:k1', requestCount: 3 }],
+            });
+        },
+    });
+
+    const catalog = await client.readUsageCatalog({ from: 100, to: 200 });
+    assert.equal(urls[0], '/api/plugins/vertex-paygo/usage?scope=catalog&from=100&to=200');
+    assert.equal(catalog.ok, true);
+    assert.equal(catalog.conversations.length, 1);
+    assert.equal(catalog.credentials.length, 1);
+
+    const invalid = createServerClient({ fetchImpl: async () => jsonResponse({ ok: true, conversations: [] }) });
+    await assert.rejects(invalid.readUsageCatalog(), error => error.code === 'INVALID_USAGE_RESPONSE');
+
+    const oldServer = createServerClient({
+        fetchImpl: async () => jsonResponse({ code: 'INVALID_PREPARE_REQUEST', message: 'chatId required' }, { ok: false, status: 400 }),
+    });
+    await assert.rejects(
+        oldServer.readUsageCatalog(),
+        error => error instanceof ServerPluginError && error.code === 'CREDENTIAL_USAGE_UNSUPPORTED',
+    );
+});
+
+test('readSecretCatalog extracts Google secret buckets and handles legacy/null slots', async () => {
+    let seenRequest;
+    const client = createServerClient({
+        getRequestHeaders: () => ({ 'X-CSRF-Token': 'tok' }),
+        fetchImpl: async (url, options) => {
+            seenRequest = { url, options };
+            return jsonResponse({
+                api_key_makersuite: [
+                    { id: 'ms-1', label: 'Primary Studio', value: 'AIza...1111', active: true },
+                ],
+                api_key_vertexai: true,
+                vertexai_service_account_json: [
+                    { id: 'sa-1', label: 'Prod SA', value: '{"type":"service_account"}', active: false },
+                ],
+                api_key_openai: [
+                    { id: 'ignored', label: 'OpenAI', value: 'sk-...', active: true },
+                ],
+            });
+        },
+    });
+
+    const result = await client.readSecretCatalog();
+    assert.equal(seenRequest.url, '/api/secrets/read');
+    assert.equal(seenRequest.options.method, 'POST');
+    assert.equal(seenRequest.options.body, '{}');
+    assert.equal(result.ok, true);
+    assert.equal(result.legacy, true);
+    assert.deepEqual(result.entries, [
+        {
+            credentialId: 'secret:api_key_makersuite:ms-1',
+            secretKey: 'api_key_makersuite',
+            secretId: 'ms-1',
+            label: 'Primary Studio',
+            maskedValue: 'AIza...1111',
+            active: true,
+        },
+        {
+            credentialId: 'secret:vertexai_service_account_json:sa-1',
+            secretKey: 'vertexai_service_account_json',
+            secretId: 'sa-1',
+            label: 'Prod SA',
+            maskedValue: '{"type":"service_account"}',
+            active: false,
+        },
+    ]);
+
+    const emptyClient = createServerClient({
+        fetchImpl: async () => jsonResponse({ api_key_makersuite: null, api_key_vertexai: null }),
+    });
+    assert.deepEqual(await emptyClient.readSecretCatalog(), { ok: true, legacy: false, entries: [] });
 });

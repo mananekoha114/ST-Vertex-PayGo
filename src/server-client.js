@@ -325,6 +325,56 @@ function validateHandshake(data) {
     return data;
 }
 
+const GOOGLE_SECRET_KEYS = [
+    'api_key_makersuite',
+    'api_key_vertexai',
+    'vertexai_service_account_json',
+];
+const MAX_USAGE_PAGES = 50;
+
+function normalizeTimeBound(value, label) {
+    if (value === undefined || value === null || value === '') return null;
+    if (value instanceof Date) {
+        const ms = value.getTime();
+        if (!Number.isFinite(ms)) throw new TypeError(`Invalid usage ${label} timestamp.`);
+        return String(Math.trunc(ms));
+    }
+    if (typeof value === 'number') {
+        if (!Number.isFinite(value)) throw new TypeError(`Invalid usage ${label} timestamp.`);
+        return String(Math.trunc(value));
+    }
+    if (typeof value === 'string') {
+        const trimmed = value.trim();
+        return trimmed ? trimmed : null;
+    }
+    throw new TypeError(`Invalid usage ${label} timestamp.`);
+}
+
+function buildUsageRangeSuffix(from, to) {
+    const fromParam = normalizeTimeBound(from, 'from');
+    const toParam = normalizeTimeBound(to, 'to');
+    let suffix = '';
+    if (fromParam !== null) suffix += `&from=${encodeURIComponent(fromParam)}`;
+    if (toParam !== null) suffix += `&to=${encodeURIComponent(toParam)}`;
+    return suffix;
+}
+
+function isLegacyCredentialUsageUnsupported(error) {
+    return error instanceof ServerPluginError
+        && error.code === 'HTTP_ERROR'
+        && error.status === 400
+        && (error.serverCode === 'INVALID_PREPARE_REQUEST' || error.serverCode === 'INVALID_USAGE_QUERY');
+}
+
+function toCredentialUnsupportedError(error) {
+    return new ServerPluginError('Server Plugin does not support credential usage queries.', {
+        code: 'CREDENTIAL_USAGE_UNSUPPORTED',
+        status: error.status,
+        serverCode: error.serverCode,
+        cause: error,
+    });
+}
+
 export function createServerClient({ fetchImpl = globalThis.fetch, getRequestHeaders = () => ({}) } = {}) {
     if (typeof fetchImpl !== 'function') {
         throw new TypeError('A fetch implementation is required.');
@@ -350,6 +400,40 @@ export function createServerClient({ fetchImpl = globalThis.fetch, getRequestHea
     }
 
     return {
+        async readSecretCatalog({ signal } = {}) {
+            const data = await fetchJson(fetchImpl, '/api/secrets/read', {
+                method: 'POST',
+                headers: { ...getRequestHeaders(), Accept: 'application/json', 'Content-Type': 'application/json' },
+                body: '{}',
+                cache: 'no-store',
+                ...(signal ? { signal } : {}),
+            }, HEALTH_TIMEOUT_MS);
+            let legacy = false;
+            const entries = [];
+            for (const secretKey of GOOGLE_SECRET_KEYS) {
+                const bucket = data?.[secretKey];
+                if (bucket === true) {
+                    legacy = true;
+                    continue;
+                }
+                if (!Array.isArray(bucket)) continue;
+                for (const item of bucket) {
+                    if (!item || typeof item !== 'object') continue;
+                    const id = typeof item.id === 'string' ? item.id.trim() : '';
+                    if (!id) continue;
+                    entries.push({
+                        credentialId: `secret:${secretKey}:${id}`,
+                        secretKey,
+                        secretId: id,
+                        label: String(item.label ?? ''),
+                        maskedValue: String(item.value ?? ''),
+                        active: Boolean(item.active),
+                    });
+                }
+            }
+            return { ok: true, legacy, entries };
+        },
+
         async readActiveGoogleSecretId(source) {
             const secretKey = source === 'makersuite' ? 'api_key_makersuite'
                 : source === 'vertexai' ? 'vertexai_service_account_json' : null;
@@ -515,24 +599,59 @@ export function createServerClient({ fetchImpl = globalThis.fetch, getRequestHea
             }, LOG_TIMEOUT_MS);
         },
 
-        async readUsage(chatId, { ids, signal } = {}) {
-            if (typeof chatId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(chatId)) {
-                throw new TypeError('A valid conversation usage ID is required.');
+        async readUsage(chatIdOrOptions, options = {}) {
+            const query = chatIdOrOptions && typeof chatIdOrOptions === 'object'
+                ? { ...options, ...chatIdOrOptions }
+                : { ...options, scope: 'chat', chatId: chatIdOrOptions };
+            const scope = query.scope ?? 'chat';
+            const { chatId, credentialId, ids, from, to, signal } = query;
+
+            if (scope !== 'chat' && scope !== 'credential') {
+                throw new TypeError('Unsupported usage query scope.');
             }
+
+            let baseUrl;
+            if (scope === 'chat') {
+                if (typeof chatId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(chatId)) {
+                    throw new TypeError('A valid conversation usage ID is required.');
+                }
+                baseUrl = `${SERVER_ROUTES.USAGE}?scope=chat&chatId=${encodeURIComponent(chatId)}`;
+            } else {
+                if (ids !== undefined && ids !== null) {
+                    throw new TypeError('Usage record IDs are only supported for conversation queries.');
+                }
+                let credSuffix = '';
+                if (credentialId !== undefined && credentialId !== null && credentialId !== '') {
+                    if (typeof credentialId !== 'string' || credentialId.length > 256 || /[\u0000-\u001f\u007f]/u.test(credentialId)) {
+                        throw new TypeError('A valid credential usage ID is required.');
+                    }
+                    credSuffix = `&credentialId=${encodeURIComponent(credentialId)}`;
+                }
+                baseUrl = `${SERVER_ROUTES.USAGE}?scope=credential${credSuffix}`;
+            }
+
             const fetchUsagePage = async suffix => {
-                const data = await fetchJson(fetchImpl, `${SERVER_ROUTES.USAGE}?chatId=${encodeURIComponent(chatId)}${suffix}`, {
-                    method: 'GET',
-                    headers: { ...getRequestHeaders(), Accept: 'application/json' },
-                    cache: 'no-store',
-                    ...(signal ? { signal } : {}),
-                }, LOG_TIMEOUT_MS);
+                let data;
+                try {
+                    data = await fetchJson(fetchImpl, `${baseUrl}${suffix}`, {
+                        method: 'GET',
+                        headers: { ...getRequestHeaders(), Accept: 'application/json' },
+                        cache: 'no-store',
+                        ...(signal ? { signal } : {}),
+                    }, LOG_TIMEOUT_MS);
+                } catch (error) {
+                    if (scope === 'credential' && isLegacyCredentialUsageUnsupported(error)) {
+                        throw toCredentialUnsupportedError(error);
+                    }
+                    throw error;
+                }
                 if (data?.ok !== true || !Array.isArray(data.records)) {
                     throw new ServerPluginError('Invalid usage ledger response.', { code: 'INVALID_USAGE_RESPONSE' });
                 }
                 return data;
             };
 
-            if (Array.isArray(ids)) {
+            if (scope === 'chat' && Array.isArray(ids)) {
                 const uniqueIds = [];
                 const idSet = new Set();
                 for (const id of ids) {
@@ -571,11 +690,17 @@ export function createServerClient({ fetchImpl = globalThis.fetch, getRequestHea
                     if (serverIgnoredIds) {
                         let cursor = data.nextCursor ?? undefined;
                         const cursors = new Set();
+                        let fallbackPages = 1;
                         while (cursor !== undefined) {
                             if (typeof cursor !== 'string' || cursor.length > 256 || !cursor || cursors.has(cursor)) {
                                 throw new ServerPluginError('Invalid usage ledger cursor.', { code: 'INVALID_USAGE_RESPONSE' });
                             }
+                            if (fallbackPages >= MAX_USAGE_PAGES) {
+                                truncated = true;
+                                break;
+                            }
                             cursors.add(cursor);
+                            fallbackPages += 1;
                             const page = await fetchUsagePage(`&cursor=${encodeURIComponent(cursor)}`);
                             addMatching(page.records);
                             cursor = page.nextCursor ?? undefined;
@@ -590,12 +715,15 @@ export function createServerClient({ fetchImpl = globalThis.fetch, getRequestHea
                 throw new TypeError('Usage record IDs must be an array.');
             }
 
+            const rangeSuffix = buildUsageRangeSuffix(from, to);
             const records = [];
             const cursors = new Set();
             let cursor;
             let truncated = false;
+            let pageCount = 0;
             do {
-                const suffix = cursor === undefined ? '' : `&cursor=${encodeURIComponent(cursor)}`;
+                pageCount += 1;
+                const suffix = `${rangeSuffix}${cursor === undefined ? '' : `&cursor=${encodeURIComponent(cursor)}`}`;
                 const data = await fetchUsagePage(suffix);
                 records.push(...data.records);
                 cursor = data.nextCursor ?? undefined;
@@ -605,10 +733,40 @@ export function createServerClient({ fetchImpl = globalThis.fetch, getRequestHea
                     if (typeof cursor !== 'string' || cursor.length > 256 || !cursor || cursors.has(cursor)) {
                         throw new ServerPluginError('Invalid usage ledger cursor.', { code: 'INVALID_USAGE_RESPONSE' });
                     }
+                    if (pageCount >= MAX_USAGE_PAGES) {
+                        truncated = true;
+                        break;
+                    }
                     cursors.add(cursor);
                 }
             } while (cursor !== undefined);
             return { ok: true, records, truncated };
+        },
+
+        async readUsageCatalog({ from, to, signal } = {}) {
+            const rangeSuffix = buildUsageRangeSuffix(from, to);
+            let data;
+            try {
+                data = await fetchJson(fetchImpl, `${SERVER_ROUTES.USAGE}?scope=catalog${rangeSuffix}`, {
+                    method: 'GET',
+                    headers: { ...getRequestHeaders(), Accept: 'application/json' },
+                    cache: 'no-store',
+                    ...(signal ? { signal } : {}),
+                }, LOG_TIMEOUT_MS);
+            } catch (error) {
+                if (isLegacyCredentialUsageUnsupported(error)) {
+                    throw toCredentialUnsupportedError(error);
+                }
+                throw error;
+            }
+            if (data?.ok !== true || !Array.isArray(data.conversations) || !Array.isArray(data.credentials)) {
+                throw new ServerPluginError('Invalid usage catalog response.', { code: 'INVALID_USAGE_RESPONSE' });
+            }
+            return {
+                ok: true,
+                conversations: data.conversations,
+                credentials: data.credentials,
+            };
         },
 
         async writeClientLog(entry) {

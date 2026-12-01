@@ -145,3 +145,39 @@ test('pre-aborted native requests never read a streaming body or prefer JSON err
         { name: 'AbortError' });
     assert.equal(f.sent.length, 0);
 });
+
+test('unscoped null-chat requests record to credential ledger without capturing foreground message costs', async t => {
+    const f = fixture();
+    t.after(() => f.destroy());
+    // Clear chatId via a second transport with null captureUsageContext on the same usageClient/messageCosts.
+    const target = {
+        location: { origin: 'http://localhost:8000' },
+        async fetch() { return Response.json({ usage: { input_tokens: 9, output_tokens: 3 } }); },
+    };
+    const ready = installTauriTransport({
+        context: {},
+        target,
+        yaml,
+        usageClient: f.usageClient,
+        messageCosts: f.messageCosts,
+        stateProvider: () => state,
+        captureUsageContext: () => null,
+        getUsagePrice: () => ({ input: 1, cachedInput: 0.1, output: 2 }),
+    });
+    t.after(() => ready.destroy());
+    f.bus.emit('GENERATION_AFTER_COMMANDS', 'normal', {}, false);
+    const data = payload();
+    ready(data);
+    assert.equal(data[TAURI_REQUEST_STATE].messageCostToken, undefined);
+    const result = await target.fetch(endpoint, { method: 'POST', body: JSON.stringify(data) });
+    await result.text();
+    await f.usageClient.flush();
+
+    const scoped = await f.usageClient.readUsage('chat-a');
+    assert.equal(scoped.records.length, 0);
+    const cred = await f.usageClient.readUsage({ scope: 'credential' });
+    assert.equal(cred.records.length, 1);
+    assert.equal(cred.records[0].chatId, null);
+    assert.equal(cred.records[0].requestOrigin, 'background');
+    assert.equal(f.messageCosts.getMessageCost(f.context().chat[0]), null);
+});

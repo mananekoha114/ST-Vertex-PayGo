@@ -178,4 +178,12 @@ test('granular Vertex OAuth and missing-secret server codes localize across Engl
         localizeValidation(localizeZh, { code: 'MULTI_REGION_REQUIRES_FULL_AUTH', region: 'us' }),
         /“us”仅支持服务账号（Full）/u,
     );
+    assert.match(
+        localizeError(localizeEn, { code: 'CREDENTIAL_USAGE_UNSUPPORTED' }),
+        /Update ST-Vertex-PayGo-Server and restart SillyTavern/u,
+    );
+    assert.match(
+        localizeError(localizeZh, { code: 'CREDENTIAL_USAGE_UNSUPPORTED' }),
+        /更新服务端插件 ST-Vertex-PayGo-Server 并重启 SillyTavern/u,
+    );
 });

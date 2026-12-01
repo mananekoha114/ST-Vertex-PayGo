@@ -210,7 +210,10 @@ test('readUsage with ids reads deduplicated keys directly without listKeys and o
     const store = {
         ...baseStore,
         async listKeys(options) { listKeysCalls += 1; return baseStore.listKeys(options); },
-        async tryGetJson(options) { requestedKeys.push(options.key); return baseStore.tryGetJson(options); },
+        async tryGetJson(options) {
+            if (options.table !== 'ledger-meta') requestedKeys.push(options.key);
+            return baseStore.tryGetJson(options);
+        },
     };
     const client = createTauriUsageClient({ store });
     client.recordFailure(metadata('r2', { startedAt: '2026-09-22T00:02:00Z' }), new Error('second'));
@@ -232,4 +235,200 @@ test('readUsage with ids reads deduplicated keys directly without listKeys and o
     assert.deepEqual(requestedKeys, ['r2', 'missing-key', 'r1']);
     assert.equal(result.truncated, false);
     assert.deepEqual(result.records.map(record => record.id), ['r1', 'r2']);
+
+    // Repeated lookup uses in-memory finalized record cache without re-fetching r1 or r2.
+    requestedKeys.length = 0;
+    const cachedResult = await client.readUsage('chat-1', { ids: ['r1', 'r2'] });
+    assert.deepEqual(requestedKeys, []);
+    assert.deepEqual(cachedResult.records.map(record => record.id), ['r1', 'r2']);
+});
+
+test('persists unscoped chatId: null records to chat-__unscoped__, isolates chat scope, and supports credential scope', async () => {
+    const store = memoryStore();
+    const client = createTauriUsageClient({ store });
+    const okResp = () => Response.json({ usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 } });
+
+    await client.observeResponse(okResp(), metadata('scoped-1', {
+        chatId: 'chat-1',
+        stream: false,
+        startedAt: '2026-09-22T01:00:00Z',
+        credentialId: 'secret:api_key_vertexai:k1',
+        credentialLabel: 'Vertex Key 1',
+        requestOrigin: 'chat',
+    })).text();
+    await client.observeResponse(okResp(), metadata('unscoped-1', {
+        chatId: null,
+        stream: false,
+        startedAt: '2026-09-22T02:00:00Z',
+        credentialId: 'secret:api_key_vertexai:k1',
+        credentialLabel: 'Vertex Key 1',
+        requestOrigin: 'background',
+    })).text();
+    await client.observeResponse(okResp(), metadata('unassigned-1', {
+        chatId: 'chat-2',
+        stream: false,
+        startedAt: '2026-09-22T03:00:00Z',
+        credentialLabel: 'AIzaSyD1234567890123456789012345',
+    })).text();
+    await client.flush();
+
+    assert.ok(store.data.has('vertex-paygo/chat-__unscoped__/unscoped-1'));
+    assert.equal(store.data.get('vertex-paygo/chat-__unscoped__/unscoped-1').chatId, null);
+    assert.equal(store.data.get('vertex-paygo/chat-chat-2/unassigned-1').credentialLabel, null);
+    assert.deepEqual(store.data.get('vertex-paygo/ledger-meta/index'), {
+        chatIds: ['chat-1', 'chat-2'],
+        hasUnscoped: true,
+    });
+
+    // Scoped chat queries NEVER return unscoped records and reject null / __unscoped__.
+    const chat1 = await client.readUsage('chat-1');
+    assert.deepEqual(chat1.records.map(r => r.id), ['scoped-1']);
+    const chat1Obj = await client.readUsage({ scope: 'chat', chatId: 'chat-1' });
+    assert.deepEqual(chat1Obj.records.map(r => r.id), ['scoped-1']);
+    await assert.rejects(client.readUsage(null), TypeError);
+    await assert.rejects(client.readUsage('__unscoped__'), TypeError);
+
+    // Credential scope scans both scoped and unscoped tables.
+    const allCred = await client.readUsage({ scope: 'credential' });
+    assert.deepEqual(allCred.records.map(r => r.id), ['scoped-1', 'unscoped-1', 'unassigned-1']);
+
+    const byKey = await client.readUsage({ scope: 'credential', credentialId: 'secret:api_key_vertexai:k1' });
+    assert.deepEqual(byKey.records.map(r => r.id), ['scoped-1', 'unscoped-1']);
+
+    const unassigned = await client.readUsage({ scope: 'credential', credentialId: '__unassigned__' });
+    assert.deepEqual(unassigned.records.map(r => r.id), ['unassigned-1']);
+});
+
+test('discovers pre-existing chat tables via getKnownChatIds, preserves index across restarts, and filters time ranges', async () => {
+    const store = memoryStore();
+    // Simulate a pre-upgrade chat table with no ledger-meta/index yet.
+    await store.setJson({
+        namespace: 'vertex-paygo',
+        table: 'chat-legacy-1',
+        key: 'old-1',
+        value: {
+            id: 'old-1',
+            chatId: 'legacy-1',
+            source: 'makersuite',
+            model: 'gemini-2.5-flash',
+            tier: 'standard',
+            status: 'complete',
+            createdAt: '2026-09-20T10:00:00.000Z',
+            usage: { promptTokenCount: 5, candidatesTokenCount: 2 },
+        },
+    });
+    let getJsonCalls = 0;
+    const trackedStore = {
+        ...store,
+        async tryGetJson(options) {
+            if (options.table !== 'ledger-meta') getJsonCalls += 1;
+            return store.tryGetJson(options);
+        },
+    };
+    const client = createTauriUsageClient({
+        store: trackedStore,
+        getKnownChatIds: () => ['legacy-1'],
+    });
+    client.recordFailure(metadata('new-1', {
+        chatId: 'chat-new',
+        startedAt: '2026-09-22T12:00:00.000Z',
+        credentialId: 'proxy:https://proxy.example',
+        credentialLabel: 'proxy.example',
+        requestOrigin: 'chat',
+    }), new Error('boom'));
+    await client.flush();
+
+    const fullCatalog = await client.readUsageCatalog();
+    assert.equal(fullCatalog.ok, true);
+    assert.deepEqual(fullCatalog.conversations.map(c => c.chatId), ['chat-new', 'legacy-1']);
+    assert.deepEqual(fullCatalog.credentials.map(c => c.credentialId), ['proxy:https://proxy.example', '__unassigned__']);
+    assert.equal(getJsonCalls, 2);
+
+    // Repeated readUsage / readUsageCatalog hits in-memory cache with 0 extra getJson calls.
+    const rangeResult = await client.readUsage({
+        scope: 'credential',
+        from: '2026-09-21T00:00:00.000Z',
+        to: Date.parse('2026-09-23T00:00:00.000Z'),
+    });
+    assert.deepEqual(rangeResult.records.map(r => r.id), ['new-1']);
+    assert.equal(getJsonCalls, 2);
+
+    const chatRange = await client.readUsage('chat-new', {
+        from: '2026-09-22T12:00:00.000Z',
+        to: '2026-09-22T12:00:00.000Z',
+    });
+    assert.deepEqual(chatRange.records.map(r => r.id), ['new-1']);
+
+    await assert.rejects(
+        client.readUsage({ scope: 'credential', from: '2026-09-25T00:00:00Z', to: '2026-09-20T00:00:00Z' }),
+        { code: 'INVALID_USAGE_RANGE' },
+    );
+    await assert.rejects(
+        client.readUsage({ scope: 'credential', from: 'not-a-date' }),
+        { code: 'INVALID_USAGE_RANGE' },
+    );
+
+    // Restarting client preserves existing ledger-meta/index chatIds when writing another chat.
+    const restarted = createTauriUsageClient({ store });
+    restarted.recordFailure(metadata('new-2', { chatId: 'chat-third', startedAt: '2026-09-23T00:00:00.000Z' }), new Error('err'));
+    await restarted.flush();
+    assert.deepEqual(store.data.get('vertex-paygo/ledger-meta/index'), {
+        chatIds: ['chat-new', 'chat-third'],
+        hasUnscoped: false,
+    });
+});
+
+test('readSecretCatalog parses Google secret buckets and falls back safely when unavailable', async () => {
+    const store = memoryStore();
+    const okClient = createTauriUsageClient({
+        store,
+        fetchImpl: async (url, init) => {
+            assert.equal(url, '/api/secrets/read');
+            assert.equal(init.method, 'POST');
+            assert.equal(init.body, '{}');
+            return Response.json({
+                api_key_makersuite: [
+                    { id: 'ms-1', label: 'Studio Primary', value: 'AIza...1111', active: true },
+                ],
+                api_key_vertexai: true,
+                vertexai_service_account_json: [
+                    { id: 'sa-1', label: 'Vertex SA', value: '{...}', active: false },
+                ],
+            });
+        },
+    });
+    const catalog = await okClient.readSecretCatalog();
+    assert.equal(catalog.ok, true);
+    assert.equal(catalog.legacy, true);
+    assert.deepEqual(catalog.entries, [
+        {
+            credentialId: 'secret:api_key_makersuite:ms-1',
+            secretKey: 'api_key_makersuite',
+            secretId: 'ms-1',
+            label: 'Studio Primary',
+            maskedValue: 'AIza...1111',
+            active: true,
+        },
+        {
+            credentialId: 'secret:vertexai_service_account_json:sa-1',
+            secretKey: 'vertexai_service_account_json',
+            secretId: 'sa-1',
+            label: 'Vertex SA',
+            maskedValue: '{...}',
+            active: false,
+        },
+    ]);
+
+    // Sandbox / offline / HTTP error never throws.
+    const offlineClient = createTauriUsageClient({
+        store,
+        fetchImpl: async () => { throw new Error('sandboxed'); },
+    });
+    assert.deepEqual(await offlineClient.readSecretCatalog(), { ok: true, legacy: false, entries: [] });
+
+    const notFoundClient = createTauriUsageClient({
+        store,
+        fetchImpl: async () => new Response('not found', { status: 404 }),
+    });
+    assert.deepEqual(await notFoundClient.readSecretCatalog(), { ok: true, legacy: false, entries: [] });
 });

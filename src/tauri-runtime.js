@@ -110,8 +110,13 @@ export async function initTauriTavern({ target = globalThis, documentRef = targe
                 messageCostUi?.render();
             },
         });
-        usage = (factories.usage ?? createTauriUsageClient)({ store,
-            notifyWarning: () => notifyWarning(localize('vertex_paygo.costs.recording_unavailable')) });
+        usage = (factories.usage ?? createTauriUsageClient)({
+            store,
+            notifyWarning: () => notifyWarning(localize('vertex_paygo.costs.recording_unavailable')),
+            getKnownChatIds: () => (costs.listConversations?.() ?? []).map(item => item.chatId),
+            getRequestHeaders: () => context?.getRequestHeaders?.() ?? {},
+            ...(typeof target.fetch === 'function' ? { fetchImpl: (...args) => target.fetch(...args) } : {}),
+        });
         messageCostUi = (factories.messageCostUi ?? createMessageCostUi)({ getContext, getMessageCost,
             documentRef, getPrices: costs.getPrices, localize,
             getPlacement: costs.getMessageCostPlacement,
@@ -124,7 +129,9 @@ export async function initTauriTavern({ target = globalThis, documentRef = targe
         });
         messageCostUi.render();
         costUi = (factories.costUi ?? createCostUi)({ context, serverClient: usage, documentRef,
-            getChatId: costs.getChatId, getPrices: costs.getPrices, getPriceInfo: costs.getPriceInfo,
+            getChatId: costs.getChatId,
+            listConversations: () => costs.listConversations?.() ?? [],
+            getPrices: costs.getPrices, getPriceInfo: costs.getPriceInfo,
             setPrice: costs.setPrice, resetPrice: costs.resetPrice, refreshCatalog,
             getCurrentPricingKey: controller.getPricingKey,
             coverageNotice: localize('vertex_paygo.tauri.cost_coverage'),

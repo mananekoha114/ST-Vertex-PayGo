@@ -9,6 +9,10 @@ const PRICE_FIELDS = [
     'longInput', 'longCachedInput', 'longOutput',
 ];
 
+export const UNASSIGNED_CREDENTIAL_ID = '__unassigned__';
+
+const VALID_ORIGINS = new Set(['chat', 'chat-background', 'background', 'bridge']);
+
 function finiteNonNegative(value) {
     if (value === '' || value === null || value === undefined) return undefined;
     if (typeof value === 'boolean') return undefined;
@@ -191,7 +195,7 @@ export function estimateRecord(record, currentPrice = null) {
     };
 }
 
-export function summarizeUsage(records, prices = {}) {
+function dedupeRecords(records) {
     const unique = new Map();
     for (const record of Array.isArray(records) ? records : []) {
         if (!record || typeof record !== 'object') continue;
@@ -199,13 +203,21 @@ export function summarizeUsage(records, prices = {}) {
         if (!id || unique.has(id)) continue;
         unique.set(id, record);
     }
+    return [...unique.values()];
+}
+
+export function summarizeUsage(records, prices = {}) {
+    const deduped = dedupeRecords(records);
     const details = [];
     let amount = 0;
+    let promptTokenCount = 0;
     let cachedTokenCount = 0;
+    let outputTokenCount = 0;
+    let thoughtsTokenCount = 0;
     let unpricedCount = 0;
     let incompleteCount = 0;
     let estimatedCount = 0;
-    for (const record of unique.values()) {
+    for (const record of deduped) {
         const fallback = lookupPrice(prices, record);
         const estimate = estimateRecord(record, fallback);
         details.push({ record, estimate });
@@ -213,9 +225,162 @@ export function summarizeUsage(records, prices = {}) {
         if (estimate.amount !== null) estimatedCount += 1;
         const cached = tokenCount(record.usage, 'cachedContentTokenCount');
         const prompt = tokenCount(record.usage, 'promptTokenCount');
+        const output = tokenCount(record.usage, 'candidatesTokenCount');
+        const thoughts = tokenCount(record.usage, 'thoughtsTokenCount');
+        if (prompt !== undefined) promptTokenCount += prompt;
         if (cached !== undefined && prompt !== undefined && cached <= prompt) cachedTokenCount += cached;
+        if (output !== undefined) outputTokenCount += output;
+        if (thoughts !== undefined) thoughtsTokenCount += thoughts;
         if (estimate.status === 'unpriced') unpricedCount += 1;
         if (estimate.status === 'unknown' || estimate.status === 'partial' || record.status !== 'complete') incompleteCount += 1;
     }
-    return { amount, estimatedCount, cachedTokenCount, cacheHitRate: calculateCacheHitRate([...unique.values()]), unpricedCount, incompleteCount, requestCount: details.length, details };
+    return {
+        amount,
+        estimatedCount,
+        promptTokenCount,
+        cachedTokenCount,
+        outputTokenCount,
+        thoughtsTokenCount,
+        cacheHitRate: calculateCacheHitRate(deduped),
+        unpricedCount,
+        incompleteCount,
+        requestCount: details.length,
+        details,
+    };
+}
+
+function parseLocalDate(value, endOfDay = false) {
+    if (value === undefined || value === null || value === '') return { empty: true, invalid: false, ms: null };
+    if (typeof value !== 'string') return { empty: false, invalid: true, ms: null };
+    const text = value.trim();
+    if (!text) return { empty: true, invalid: false, ms: null };
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+    if (!match) return { empty: false, invalid: true, ms: null };
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return { empty: false, invalid: true, ms: null };
+    const date = endOfDay
+        ? new Date(year, month - 1, day, 23, 59, 59, 999)
+        : new Date(year, month - 1, day, 0, 0, 0, 0);
+    if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) {
+        return { empty: false, invalid: true, ms: null };
+    }
+    return { empty: false, invalid: false, ms: date.getTime() };
+}
+
+export function resolveTimeRange({ preset = 'all', startDate = '', endDate = '', now = Date.now() } = {}) {
+    const anchorMs = now instanceof Date ? now.getTime() : Number(now);
+    const anchor = new Date(Number.isFinite(anchorMs) ? anchorMs : Date.now());
+    const year = anchor.getFullYear();
+    const month = anchor.getMonth();
+    const day = anchor.getDate();
+
+    if (preset === 'today') {
+        return {
+            ok: true,
+            preset: 'today',
+            fromMs: new Date(year, month, day, 0, 0, 0, 0).getTime(),
+            toMs: new Date(year, month, day, 23, 59, 59, 999).getTime(),
+        };
+    }
+    if (preset === 'last7d') {
+        return {
+            ok: true,
+            preset: 'last7d',
+            fromMs: new Date(year, month, day - 6, 0, 0, 0, 0).getTime(),
+            toMs: new Date(year, month, day, 23, 59, 59, 999).getTime(),
+        };
+    }
+    if (preset === 'month') {
+        return {
+            ok: true,
+            preset: 'month',
+            fromMs: new Date(year, month, 1, 0, 0, 0, 0).getTime(),
+            toMs: new Date(year, month, day, 23, 59, 59, 999).getTime(),
+        };
+    }
+    if (preset === 'custom') {
+        const start = parseLocalDate(startDate, false);
+        const end = parseLocalDate(endDate, true);
+        if (start.invalid || end.invalid) {
+            return { ok: false, preset: 'custom', error: 'invalid_date', fromMs: null, toMs: null };
+        }
+        if (start.empty && end.empty) {
+            return { ok: true, preset: 'custom', fromMs: null, toMs: null };
+        }
+        if (start.ms !== null && end.ms !== null && start.ms > end.ms) {
+            return { ok: false, preset: 'custom', error: 'range_inverted', fromMs: null, toMs: null };
+        }
+        return { ok: true, preset: 'custom', fromMs: start.ms, toMs: end.ms };
+    }
+    return { ok: true, preset: 'all', fromMs: null, toMs: null };
+}
+
+export function filterRecordsByTimeRange(records, { fromMs = null, toMs = null } = {}) {
+    const list = Array.isArray(records) ? records.filter(record => record && typeof record === 'object') : [];
+    const hasFrom = typeof fromMs === 'number' && Number.isFinite(fromMs);
+    const hasTo = typeof toMs === 'number' && Number.isFinite(toMs);
+    if (!hasFrom && !hasTo) return list;
+    return list.filter(record => {
+        const ts = Date.parse(record.createdAt);
+        if (!Number.isFinite(ts)) return false;
+        if (hasFrom && ts < fromMs) return false;
+        if (hasTo && ts > toMs) return false;
+        return true;
+    });
+}
+
+function pickLatestMeta(records, field) {
+    let best = null;
+    let bestTs = -Infinity;
+    for (const record of records) {
+        const raw = typeof record[field] === 'string' ? record[field].trim() : '';
+        if (!raw) continue;
+        const ts = Date.parse(record.createdAt);
+        const score = Number.isFinite(ts) ? ts : -Infinity;
+        if (best === null || score >= bestTs) {
+            best = raw;
+            bestTs = score;
+        }
+    }
+    return best;
+}
+
+export function summarizeByCredential(records, prices = {}) {
+    const deduped = dedupeRecords(records);
+    const buckets = new Map();
+    for (const record of deduped) {
+        const credentialId = typeof record.credentialId === 'string' && record.credentialId
+            ? record.credentialId
+            : UNASSIGNED_CREDENTIAL_ID;
+        let bucket = buckets.get(credentialId);
+        if (!bucket) {
+            bucket = [];
+            buckets.set(credentialId, bucket);
+        }
+        bucket.push(record);
+    }
+
+    const groups = [];
+    for (const [credentialId, groupRecords] of buckets.entries()) {
+        const originCounts = { chat: 0, 'chat-background': 0, background: 0, bridge: 0 };
+        for (const record of groupRecords) {
+            const origin = VALID_ORIGINS.has(record.requestOrigin)
+                ? record.requestOrigin
+                : (record.chatId ? 'chat' : 'background');
+            originCounts[origin] += 1;
+        }
+        const summary = summarizeUsage(groupRecords, prices);
+        groups.push({
+            credentialId,
+            credentialLabel: pickLatestMeta(groupRecords, 'credentialLabel'),
+            source: pickLatestMeta(groupRecords, 'source'),
+            originCounts,
+            summary,
+        });
+    }
+
+    groups.sort((a, b) => (b.summary.amount - a.summary.amount) || (b.summary.requestCount - a.summary.requestCount));
+    return { total: summarizeUsage(deduped, prices), groups };
 }

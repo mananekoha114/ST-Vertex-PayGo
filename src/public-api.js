@@ -188,6 +188,9 @@ export function createPublicApi({
             ? (meta.originalProxyPassword ?? '')
             : data.proxy_password;
 
+        const usageOrigin = background
+            ? (usageChatId ? 'chat-background' : 'background')
+            : (usageChatId ? 'chat' : 'background');
         const payload = {
             ...buildPreparePayload(
                 data,
@@ -201,6 +204,7 @@ export function createPublicApi({
             ),
             ...(!reverseProxy && baseUrl && source === AI_STUDIO_SOURCE ? { base_url: baseUrl } : {}),
             ...(usageChatId ? { usageChatId } : {}),
+            usageOrigin,
             usagePrice,
         };
 
@@ -256,7 +260,7 @@ export function createPublicApi({
         return messageCosts?.attachUsage?.(options) ?? false;
     }
 
-    async function readUsage(chatId, options = {}) {
+    async function readUsage(chatIdOrOptions, options) {
         if (destroyed) {
             throw Object.assign(new Error('STVertexPayGo public API is no longer active.'), {
                 code: 'NOT_READY',
@@ -267,7 +271,26 @@ export function createPublicApi({
                 code: 'USAGE_UNAVAILABLE',
             });
         }
-        return usageReader.readUsage(chatId, options);
+        if (chatIdOrOptions && typeof chatIdOrOptions === 'object') {
+            return options === undefined
+                ? usageReader.readUsage(chatIdOrOptions)
+                : usageReader.readUsage(chatIdOrOptions, options);
+        }
+        return usageReader.readUsage(chatIdOrOptions, options ?? {});
+    }
+
+    async function readUsageCatalog(options = {}) {
+        if (destroyed) {
+            throw Object.assign(new Error('STVertexPayGo public API is no longer active.'), {
+                code: 'NOT_READY',
+            });
+        }
+        if (typeof usageReader?.readUsageCatalog !== 'function') {
+            throw Object.assign(new Error('Usage catalog reader is unavailable.'), {
+                code: 'USAGE_UNAVAILABLE',
+            });
+        }
+        return usageReader.readUsageCatalog(options);
     }
 
     const api = Object.freeze({
@@ -280,6 +303,7 @@ export function createPublicApi({
         prepareTicket,
         attachMessageUsage,
         readUsage,
+        readUsageCatalog,
     });
 
     function destroy() {

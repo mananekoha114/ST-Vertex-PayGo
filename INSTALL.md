@@ -2,7 +2,7 @@
 
 安装器只安装 **ST-Vertex-PayGo 前端 + ST-Vertex-PayGo-Server 后端**，支持 Windows PowerShell、macOS、Linux、WSL 和 Android Termux 上已经能正常运行的 SillyTavern ≥ 1.16.0 / Luker ≥ 2.7.0。**不支持 TauriTavern，不包含其他插件。** TauriTavern 用户请按 [README](README.md#第二步安装前端扩展所有客户端通用) 在宿主中安装前端扩展。
 
-**前提**：宿主环境已配置完成——Node.js ≥ 20、Git 可用、宿主依赖已安装。安装器复用宿主的 `yaml` 解析器，不运行 npm、不安装或升级系统依赖、不下载酒馆本体。Google 账号仍在宿主界面配置。
+**前提**：宿主环境已配置完成——Node.js ≥ 20（Luker 桌面端未单独安装 Node.js 时可自动复用内置运行时）、Git 可用、宿主依赖已安装。安装器复用宿主的 `yaml` 解析器，不运行 npm、不安装或升级系统依赖、不下载酒馆本体。Google 账号仍在宿主界面配置。
 
 **版本**：前端与后端**各自独立**选择版本，默认各自安装所在仓库 `main` 分支上最新可达的 tag（包含预发布），tag 名称不必相同。两个组件只需通信协议版本一致；会造成协议不一致的更新会被暂缓并说明原因。安装或更新完成后重启宿主并刷新页面。各版本变化见 [更新日志](CHANGELOG.md)。
 
@@ -55,9 +55,9 @@ curl -fsSL https://raw.githubusercontent.com/mananekoha114/ST-Vertex-PayGo/main/
 
 ### 宿主路径识别
 
-1. 显式 `--host` 或环境变量 `PAYGO_HOST`。
+1. 显式 `--host` 或环境变量 `PAYGO_HOST`（支持源码目录、Luker 桌面端安装目录 / `.app`、`@funnycups/luker` 全局包目录，以及已初始化的 Luker 数据目录）。
 2. 当前目录或它最近的宿主祖先目录。
-3. 用户目录中的 `SillyTavern` / `Luker`，以及安装器的有效宿主祖先目录。
+3. 用户目录中的 `SillyTavern` / `Luker`、已初始化的 Luker 桌面端（含 `data-location.json` 指向的自定义数据目录）与 `npm install -g @funnycups/luker` 全局安装，以及安装器的有效宿主祖先目录。
 4. 无法唯一确定时，在可交互终端中请用户选择或输入路径；没有交互终端则明确报错，不会随意选一个目录。
 
 自定义宿主路径（路径有空格也可）：
@@ -336,8 +336,8 @@ node ./scripts/install.mjs --update --host /path/to/SillyTavern --local-source /
 
 ## 安装行为
 
-- **安装位置**：前端为所有宿主用户安装到 `public/scripts/extensions/third-party/ST-Vertex-PayGo`，后端安装到 `plugins/ST-Vertex-PayGo-Server`。
-- **配置**：将 `config.yaml` 的 `enableServerPlugins` 设为 `true`，保留其他配置语义、注释和原有 LF / CRLF 换行；YAML 的引号或缩进等排版可能被解析器规范化。配置文件不存在时从宿主 `default/config.yaml` 创建。不会开启 CORS 代理或桥接、修改凭据、改动其他插件及聊天数据。
+- **安装位置**：源码目录形态下，前端默认安装到 `public/scripts/extensions/third-party/ST-Vertex-PayGo`，后端安装到 `plugins/ST-Vertex-PayGo-Server`；Luker 桌面端与 `npm install -g @funnycups/luker` 全局安装下，分别安装到对应 Luker 数据目录中的 `extensions/third-party/ST-Vertex-PayGo` 与 `plugins/ST-Vertex-PayGo-Server`。
+- **配置**：将 `config.yaml` 的 `enableServerPlugins` 设为 `true`，保留其他配置语义、注释和原有 LF / CRLF 换行；YAML 的引号或缩进等排版可能被解析器规范化。配置文件不存在时从宿主 `default/config.yaml` 创建（Luker 桌面端须先启动一次完成初始数据目录设置，并完全退出后台托盘 / Dock 进程后再安装）。不会开启 CORS 代理或桥接、修改凭据、改动其他插件及聊天数据。
 - **版本记录**：远端安装保留 Git 信息，版本识别记录位于各组件的 `.git/paygo-updater.json`。
 - **重复安装**：日常更新推荐使用 [更新命令](#一条命令更新)。再次运行**安装**命令会按所选 tag 或 commit 备份并重新部署两个组件；Git 工作区存在未提交修改时默认拒绝覆盖。安装模式不检查未推送或非远端提交，需要这项保护时请使用更新命令。确认需要备份后重新安装时加 `--replace-modified`（依然保留完整备份，不合并本地修改）：
 
@@ -347,8 +347,8 @@ node ./scripts/install.mjs --update --host /path/to/SillyTavern --local-source /
 
 - **重复扩展检查**：安装模式会扫描全局目录及 `dataRoot/<用户>/extensions`。发现已有同名或已知 PayGo 身份的其他目录时停止并显示冲突路径，避免用户级旧版遮蔽全局新版或开发副本被重复加载。请先备份并移走旧副本再重试；安装器不迁移不同扩展目录对应的用户设置。更新模式则保留已识别的唯一旧安装路径。
 - **自动更新**：宿主的 `enableServerPluginsAutoUpdate` 不会被改变。脚本为后端建立带上游的本地分支；tag / 指定 SHA 安装由 PayGo 更新命令升级，普通 commit 模式可继续跟随 ST 自动更新。详见 [`HEAD does not point to a branch` 修复](#head-does-not-point-to-a-branch-修复)。
-- **路径边界**：**配置文件和插件目标须位于宿主根目录内**，目标路径中的软链接 / junction 会被拒绝；外置数据目录只用于只读的重复检查。插件放在外部磁盘或外置配置的布局会明确报错，请改用手动安装。该边界使备份、暂存与替换留在同一宿主文件系统中。
-- **Luker**：默认读取配置中的 `serverPluginsPath` 和 `globalExtensionsPath`；如果启动时还用了覆盖参数，安装时必须通过 `--plugins-path` / `--extensions-path` 提供对应路径。安装器不修改这些目录配置。SillyTavern 使用其标准插件目录。
+- **路径边界**：**配置文件、备份与插件目标须位于同一托管工作区根目录内**（源码目录形态为宿主根目录，Luker 桌面端与全局 CLI 形态为对应的 Luker 数据目录），目标路径中的软链接 / junction 会被拒绝；外置 `dataRoot` 只用于只读的重复检查。插件放在工作区以外磁盘的布局会明确报错，请改用手动安装。该边界使备份、暂存与替换留在同一文件系统中。
+- **Luker**：兼容旧版 `luker` 与新版 `@funnycups/luker` 包名。源码目录默认读取配置中的 `serverPluginsPath` 和 `globalExtensionsPath`；Luker 桌面端与全局 CLI 自动定位各自的应用数据目录（含桌面端 `data-location.json` 迁移目录）。若启动时额外使用了命令行覆盖参数，安装时须通过 `--plugins-path` / `--extensions-path` 提供对应路径。Linux `.AppImage` 退出后镜像已卸载，无法读取宿主内置依赖，请改用 `.deb` / `.rpm` / 便携压缩包目录或手动安装。SillyTavern 使用其标准插件目录。
 
 ## 参数参考
 

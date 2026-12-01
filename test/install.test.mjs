@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
-import { editConfig, install, parseArgs, safePath } from '../scripts/install.mjs';
+import { discoverHosts, editConfig, install, parseArgs, safePath } from '../scripts/install.mjs';
 import { normalizeHostAnswer, onlineOptions } from '../scripts/install-online.mjs';
 
 const require = createRequire(import.meta.url);
@@ -30,7 +30,10 @@ function fixture(t, name = 'sillytavern', tempRoot = os.tmpdir()) {
     t.after(() => fs.rmSync(base, { recursive: true, force: true }));
     const host = path.join(base, 'host with spaces');
     const source = path.join(base, 'source');
-    json(path.join(host, 'package.json'), { name, version: name === 'luker' ? '2.7.0' : '1.18.0' });
+    json(path.join(host, 'package.json'), {
+        name,
+        version: name === 'luker' ? '2.7.0' : name === '@funnycups/luker' ? '2.10.0' : '1.18.0',
+    });
     for (const file of ['server.js', 'src/plugin-loader.js', 'src/endpoints/google.js']) put(path.join(host, file), '');
     fs.mkdirSync(path.join(host, 'public/scripts/extensions'), { recursive: true });
     copyTree(yamlRoot, path.join(host, 'node_modules/yaml'));
@@ -155,13 +158,116 @@ test('user-level renamed PayGo copy blocks a duplicate global installation', t =
 });
 
 test('Luker paths come from config and duplicate scans use them', t => {
-    const f = fixture(t, 'luker');
-    put(path.join(f.host, 'config.yaml'), 'serverPluginsPath: ./custom/server\nglobalExtensionsPath: ./custom/frontend\nenableServerPlugins: false\n');
-    install(f.options, quiet);
-    assert.ok(fs.existsSync(path.join(f.host, 'custom/server', server, 'index.cjs')));
-    assert.ok(fs.existsSync(path.join(f.host, 'custom/frontend', front, 'index.js')));
-    fs.renameSync(path.join(f.host, 'custom/frontend', front), path.join(f.host, 'custom/frontend/old-copy'));
-    assert.throws(() => install({ ...f.options, 'replace-modified': true }, quiet), /Duplicate/);
+    for (const hostName of ['luker', '@funnycups/luker']) {
+        const f = fixture(t, hostName);
+        put(path.join(f.host, 'config.yaml'), 'serverPluginsPath: ./custom/server\nglobalExtensionsPath: ./custom/frontend\nenableServerPlugins: false\n');
+        install(f.options, quiet);
+        assert.ok(fs.existsSync(path.join(f.host, 'custom/server', server, 'index.cjs')));
+        assert.ok(fs.existsSync(path.join(f.host, 'custom/frontend', front, 'index.js')));
+        fs.renameSync(path.join(f.host, 'custom/frontend', front), path.join(f.host, 'custom/frontend/old-copy'));
+        assert.throws(() => install({ ...f.options, 'replace-modified': true }, quiet), /Duplicate/);
+    }
+});
+
+test('Luker Desktop layout resolves external userData, honors data-location.json and guards uninitialized setups', t => {
+    const f = fixture(t, '@funnycups/luker');
+    const appDir = path.join(f.base, 'Programs/luker-desktop');
+    const backendRoot = path.join(appDir, 'resources/luker');
+    copyTree(f.host, backendRoot);
+    fs.rmSync(path.join(backendRoot, 'config.yaml'));
+    put(path.join(backendRoot, 'default/config.yaml'), 'dataRoot: ./data\nserverPluginsPath: ./plugins\nglobalExtensionsPath: ./public/scripts/extensions/third-party\nenableServerPlugins: false\n');
+    put(path.join(appDir, 'resources/app.asar'), 'asar-placeholder');
+    const appData = path.join(f.base, 'AppData/Roaming');
+    const localAppData = path.join(f.base, 'AppData/Local');
+    fs.mkdirSync(path.join(localAppData, 'Programs'), { recursive: true });
+    copyTree(appDir, path.join(localAppData, 'Programs/luker-desktop'));
+    const installedAppDir = path.join(localAppData, 'Programs/luker-desktop');
+    const defaultUserData = path.join(appData, 'Luker');
+    const ctx = {
+        platform: 'win32',
+        homedir: f.base,
+        cwd: f.base,
+        env: { APPDATA: appData, LOCALAPPDATA: localAppData, PATH: '' },
+    };
+
+    // Uninitialized Luker Desktop must not bypass first-run data directory selection.
+    assert.deepEqual(discoverHosts(ctx), []);
+    assert.throws(() => install({ host: installedAppDir, 'local-source': f.source, branch: 'main' }, quiet, ctx), /not initialized/);
+
+    // Stock config.yaml copied by Luker Desktop keeps ./public/scripts/... while CLI args use extensions/third-party.
+    put(path.join(defaultUserData, 'config.yaml'), '# desktop config\ndataRoot: ./data\nserverPluginsPath: ./plugins\nglobalExtensionsPath: ./public/scripts/extensions/third-party\nenableServerPlugins: false\n');
+    fs.mkdirSync(path.join(defaultUserData, 'data'), { recursive: true });
+    assert.deepEqual(discoverHosts(ctx), [installedAppDir]);
+    install({ 'local-source': f.source, branch: 'main' }, quiet, ctx);
+    assert.ok(fs.existsSync(path.join(defaultUserData, 'extensions/third-party', front, 'index.js')));
+    assert.ok(fs.existsSync(path.join(defaultUserData, 'plugins', server, 'index.cjs')));
+    assert.equal(fs.existsSync(path.join(defaultUserData, 'public')), false);
+    assert.equal(fs.existsSync(path.join(installedAppDir, 'resources/luker/plugins')), false);
+    assert.equal(yaml.parse(fs.readFileSync(path.join(defaultUserData, 'config.yaml'), 'utf8')).enableServerPlugins, true);
+
+    // Passing the Luker data directory directly updates the installed components in place.
+    put(path.join(f.source, front, 'index.js'), '// updated desktop frontend');
+    put(path.join(f.source, server, 'index.cjs'), '// updated desktop server');
+    install({ host: defaultUserData, 'local-source': f.source, update: true, 'replace-modified': true }, quiet, ctx);
+    assert.equal(fs.readFileSync(path.join(defaultUserData, 'extensions/third-party', front, 'index.js'), 'utf8'), '// updated desktop frontend');
+
+    // Moved data directory recorded in data-location.json is followed from both app and defaultUserData paths.
+    const movedData = path.join(f.base, 'Custom Luker Data');
+    put(path.join(movedData, 'config.yaml'), 'enableServerPlugins: false\n');
+    fs.mkdirSync(path.join(movedData, 'data'), { recursive: true });
+    json(path.join(defaultUserData, 'data-location.json'), { version: 1, userData: movedData, pendingMoveTo: path.join(f.base, 'Pending'), pendingMoveToIdentity: '1:2' });
+    assert.throws(() => install({ host: installedAppDir, 'local-source': f.source, branch: 'main' }, quiet, ctx), /unfinished data directory migration/);
+    json(path.join(defaultUserData, 'data-location.json'), { version: 1, userData: movedData });
+    install({ host: defaultUserData, 'local-source': f.source, branch: 'main' }, quiet, ctx);
+    assert.ok(fs.existsSync(path.join(movedData, 'extensions/third-party', front, 'index.js')));
+    assert.ok(fs.existsSync(path.join(movedData, 'plugins', server, 'index.cjs')));
+});
+
+test('Luker global npm CLI layout and macOS shared workspace discovery work cleanly', t => {
+    const f = fixture(t, '@funnycups/luker');
+    const npmPrefix = path.join(f.base, 'npm-global');
+    const globalPkg = path.join(npmPrefix, 'node_modules/@funnycups/luker');
+    copyTree(f.host, globalPkg);
+    fs.rmSync(path.join(globalPkg, 'config.yaml'));
+    put(path.join(globalPkg, 'default/config.yaml'), 'dataRoot: ./data\nserverPluginsPath: ./plugins\nglobalExtensionsPath: ./public/scripts/extensions/third-party\nenableServerPlugins: false\n');
+    put(path.join(npmPrefix, 'luker.cmd'), '@echo off\r\n');
+    const appData = path.join(f.base, 'Roaming');
+    const localAppData = path.join(f.base, 'Local');
+    const winGlobalData = path.join(localAppData, 'Luker/Data');
+    const winCtx = {
+        platform: 'win32',
+        homedir: f.base,
+        cwd: f.base,
+        env: { APPDATA: appData, LOCALAPPDATA: localAppData, PATH: npmPrefix },
+    };
+
+    // Explicit --host to @funnycups/luker initializes global config.yaml from default/config.yaml.
+    install({ host: globalPkg, 'local-source': f.source, branch: 'main', 'dry-run': true }, quiet, winCtx);
+    assert.equal(fs.existsSync(winGlobalData), false);
+    install({ host: globalPkg, 'local-source': f.source, branch: 'main' }, quiet, winCtx);
+    assert.ok(fs.existsSync(path.join(winGlobalData, 'extensions/third-party', front, 'index.js')));
+    assert.ok(fs.existsSync(path.join(winGlobalData, 'plugins', server, 'index.cjs')));
+    assert.equal(yaml.parse(fs.readFileSync(path.join(winGlobalData, 'config.yaml'), 'utf8')).enableServerPlugins, true);
+    assert.deepEqual(discoverHosts(winCtx), [globalPkg]);
+
+    // On macOS, Luker.app and global CLI share ~/Library/Application Support/Luker without duplicate host conflict.
+    const macApp = path.join(f.base, 'Applications/Luker.app');
+    copyTree(globalPkg, path.join(macApp, 'Contents/Resources/luker'));
+    put(path.join(macApp, 'Contents/Resources/app.asar'), 'asar');
+    const binDir = path.join(f.base, 'bin');
+    put(path.join(binDir, 'luker'), '#!/bin/sh\n');
+    copyTree(globalPkg, path.join(f.base, 'lib/node_modules/@funnycups/luker'));
+    const macData = path.join(f.base, 'Library/Application Support/Luker');
+    put(path.join(macData, 'config.yaml'), 'enableServerPlugins: false\n');
+    const macCtx = {
+        platform: 'darwin',
+        homedir: f.base,
+        cwd: f.base,
+        env: { PATH: binDir },
+    };
+    assert.equal(discoverHosts(macCtx).length, 1);
+    install({ host: macApp, 'local-source': f.source, branch: 'main' }, quiet, macCtx);
+    assert.ok(fs.existsSync(path.join(macData, 'extensions/third-party', front, 'index.js')));
 });
 
 test('unsupported hosts, versions, escaping paths and concurrent runs are refused', t => {
@@ -174,6 +280,8 @@ test('unsupported hosts, versions, escaping paths and concurrent runs are refuse
     json(path.join(f.host, 'package.json'), { name: 'tauritavern', version: '9.0.0' });
     assert.throws(() => install(f.options, quiet), /Not a supported/);
     json(path.join(f.host, 'package.json'), { name: 'sillytavern', version: '1.15.9' });
+    assert.throws(() => install(f.options, quiet), /requires >=/);
+    json(path.join(f.host, 'package.json'), { name: '@funnycups/luker', version: '2.6.9' });
     assert.throws(() => install(f.options, quiet), /requires >=/);
 });
 
@@ -197,6 +305,46 @@ test('native launcher forwards paths with spaces from an unrelated working direc
     assert.equal(result.status, 0, result.stderr || result.error?.message);
     assert.match(result.stdout, /Dry run complete/);
     assert.equal(fs.existsSync(f.frontend), false);
+});
+
+test('native launcher falls back to Luker Desktop runtime when standalone Node is absent', t => {
+    const f = fixture(t, '@funnycups/luker');
+    const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    const appDir = process.platform === 'darwin' ? path.join(f.base, 'Luker.app') : path.join(f.base, 'luker-desktop');
+    const resourcesDir = process.platform === 'darwin' ? path.join(appDir, 'Contents/Resources') : path.join(appDir, 'resources');
+    copyTree(f.host, path.join(resourcesDir, 'luker'));
+    put(path.join(resourcesDir, 'app.asar'), 'asar');
+    if (process.platform === 'win32') {
+        const fakeExe = path.join(appDir, 'Luker.exe');
+        try { fs.linkSync(process.execPath, fakeExe); }
+        catch { fs.copyFileSync(process.execPath, fakeExe); }
+    } else {
+        const fakeBin = process.platform === 'darwin' ? path.join(appDir, 'Contents/MacOS/Luker') : path.join(appDir, 'luker-desktop');
+        put(fakeBin, `#!/bin/sh\n[ "\${ELECTRON_RUN_AS_NODE:-}" = "1" ] || exit 9\nexec "${process.execPath}" "$@"\n`);
+        fs.chmodSync(fakeBin, 0o755);
+    }
+    const userData = path.join(f.base, 'LukerUserData');
+    put(path.join(userData, 'config.yaml'), 'enableServerPlugins: false\n');
+    fs.mkdirSync(path.join(userData, 'data'), { recursive: true });
+    const filteredPath = (process.env.PATH || '').split(path.delimiter)
+        .filter(dir => dir && !fs.existsSync(path.join(dir, process.platform === 'win32' ? 'node.exe' : 'node')))
+        .join(path.delimiter);
+    const env = {
+        ...process.env,
+        PATH: filteredPath,
+        HOME: f.base,
+        USERPROFILE: f.base,
+        LUKER_DESKTOP_USER_DATA: userData,
+    };
+    const args = ['--host', appDir, '--local-source', f.source];
+    const command = process.platform === 'win32' ? 'powershell.exe' : 'sh';
+    const launcherArgs = process.platform === 'win32'
+        ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(repository, 'install.ps1'), ...args]
+        : [path.join(repository, 'install.sh'), ...args];
+    const result = spawnSync(command, launcherArgs, { cwd: f.base, env, encoding: 'utf8', windowsHide: true });
+    assert.equal(result.status, 0, result.stderr || result.stdout || result.error?.message);
+    assert.ok(fs.existsSync(path.join(userData, 'extensions/third-party', front, 'index.js')));
+    assert.ok(fs.existsSync(path.join(userData, 'plugins', server, 'index.cjs')));
 });
 
 test('managed directory junctions/symlinks are refused', t => {
@@ -249,7 +397,11 @@ function bootstrapFixture(t) {
     const env = { ...process.env, PAYGO_HOST: f.host, PAYGO_BRANCH: 'main', PAYGO_INSTALLER_REF: 'main',
         PAYGO_MODE: '', PAYGO_TAG: '', PAYGO_FRONTEND_COMMIT: '', PAYGO_SERVER_COMMIT: '',
         PAYGO_DRY_RUN: '0', PAYGO_REPLACE_MODIFIED: '0',
-        HOME: f.base.replaceAll('\\', '/'), PAYGO_TEST_HOME: f.base.replaceAll('\\', '/'), USERPROFILE: f.base, TMP: f.base, TEMP: f.base, GIT_CONFIG_COUNT: '2' };
+        HOME: f.base.replaceAll('\\', '/'), PAYGO_TEST_HOME: f.base.replaceAll('\\', '/'), USERPROFILE: f.base,
+        APPDATA: path.join(f.base, 'AppData/Roaming'), LOCALAPPDATA: path.join(f.base, 'AppData/Local'),
+        XDG_CONFIG_HOME: path.join(f.base, '.config'), XDG_DATA_HOME: path.join(f.base, '.local/share'),
+        LUKER_DESKTOP_DEFAULT_USER_DATA: '', LUKER_DESKTOP_USER_DATA: '', LUKER_BACKEND_ROOT: '',
+        TMP: f.base, TEMP: f.base, GIT_CONFIG_COUNT: '2' };
     delete env.TERMUX_VERSION;
     delete env.PREFIX;
     for (const [i, name] of [front, server].entries()) {

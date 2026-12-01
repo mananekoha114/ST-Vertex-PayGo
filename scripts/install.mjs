@@ -14,6 +14,8 @@ export const HELP = `PayGo suite installer (Node.js >= 20)
 Usage: node scripts/install.mjs --host <SillyTavern-or-Luker-directory> [options]
 
   --host PATH             Existing, stopped SillyTavern >=1.16 / Luker >=2.7
+                          (checkout, Luker Desktop app, @funnycups/luker or
+                          Luker data directory)
   --update                Update installed components; preserve config and branches
   --component NAME        frontend, server or all (default: all)
   --branch NAME           Component refs (install: main; update: keep each)
@@ -42,6 +44,9 @@ Only existing SillyTavern and Luker hosts are supported.
 const FRONTEND = 'ST-Vertex-PayGo';
 const SERVER = 'ST-Vertex-PayGo-Server';
 const COMPONENT_NAMES = Object.freeze({ frontend: FRONTEND, server: SERVER });
+const LUKER_NAMES = new Set(['luker', '@funnycups/luker']);
+const LUKER_UNINSTALL_GUID = '8fe6e67c-5eb5-57fb-8642-49d8ee257d23';
+const isLuker = pkg => Boolean(pkg && LUKER_NAMES.has(pkg.name));
 // Kept in step with the server plugin's src/updater/compatibility.cjs.
 const PROTOCOL_FILES = Object.freeze({ [FRONTEND]: 'src/constants.js', [SERVER]: 'src/protocol.cjs' });
 const remote = name => `https://github.com/mananekoha114/${name}.git`;
@@ -115,9 +120,39 @@ export function safePath(root, target) {
     }
 }
 
+function assertNotSymlinkLeaf(target) {
+    try {
+        if (fs.lstatSync(target).isSymbolicLink()) fail(`Symlink/junction is not supported: ${target}`);
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+}
+
+function canonicalizePath(target) {
+    const resolved = path.resolve(target);
+    const missing = [];
+    let current = resolved;
+    while (true) {
+        try {
+            const real = fs.realpathSync(current);
+            return missing.length ? path.join(real, ...missing.reverse()) : real;
+        } catch (error) {
+            if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+            const parent = path.dirname(current);
+            if (parent === current) return resolved;
+            missing.push(path.basename(current));
+            current = parent;
+        }
+    }
+}
+
+function sameLocation(left, right, platform = process.platform) {
+    const a = canonicalizePath(left);
+    const b = canonicalizePath(right);
+    return platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
 function hostInfo(root) {
     const pkg = readJson(path.join(root, 'package.json'));
-    const minimum = pkg.name === 'luker' ? [2, 7, 0] : pkg.name === 'sillytavern' ? [1, 16, 0] : null;
+    const minimum = isLuker(pkg) ? [2, 7, 0] : pkg.name === 'sillytavern' ? [1, 16, 0] : null;
     const match = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(pkg.version || '');
     if (!minimum || !match) fail(`Not a supported SillyTavern/Luker host: ${root}`);
     const numbers = match.slice(1, 4).map(Number);
@@ -130,29 +165,322 @@ function hostInfo(root) {
     return pkg;
 }
 
-export function discoverHosts() {
-    // Running from a host (or one of its subdirectories) is an explicit context.
-    // Prefer it over a different installation under HOME.
-    let current = process.cwd();
-    while (true) {
-        try { hostInfo(current); return [fs.realpathSync(current)]; } catch { /* continue upward */ }
-        if (path.dirname(current) === current) break;
-        current = path.dirname(current);
+function isDesktopBackendRoot(programRoot) {
+    if (path.basename(programRoot).toLowerCase() !== 'luker') return false;
+    const resourcesDir = path.dirname(programRoot);
+    if (path.basename(resourcesDir).toLowerCase() !== 'resources') return false;
+    if (exists(path.join(resourcesDir, 'app.asar'))) return true;
+    try { return readJson(path.join(resourcesDir, 'app', 'package.json')).name === 'luker-desktop'; }
+    catch { return false; }
+}
+
+function desktopAppRootFromBackend(programRoot) {
+    const parent = path.dirname(path.dirname(programRoot));
+    if (path.basename(parent).toLowerCase() === 'contents' && path.dirname(parent).toLowerCase().endsWith('.app')) {
+        return path.dirname(parent);
     }
-    const candidates = [path.join(os.homedir(), 'SillyTavern'), path.join(os.homedir(), 'Luker')];
-    let cursor = path.dirname(fileURLToPath(import.meta.url));
-    while (path.dirname(cursor) !== cursor) { candidates.push(cursor); cursor = path.dirname(cursor); }
-    const valid = [...new Set(candidates.filter(exists).map(p => fs.realpathSync(p)))].filter(p => {
-        try { hostInfo(p); return true; } catch { return false; }
-    });
+    return parent;
+}
+
+function desktopBackendFromWrapper(candidate) {
+    for (const sub of ['resources/luker', 'Contents/Resources/luker', 'Resources/luker']) {
+        const inner = path.join(candidate, sub);
+        if (!exists(inner)) continue;
+        try {
+            const real = fs.realpathSync(inner);
+            if (isDesktopBackendRoot(real)) return real;
+        } catch { /* ignore invalid candidate */ }
+    }
+    return null;
+}
+
+function isGlobalCliBackendRoot(programRoot) {
+    return path.basename(programRoot).toLowerCase() === 'luker'
+        && path.basename(path.dirname(programRoot)).toLowerCase() === '@funnycups'
+        && path.basename(path.dirname(path.dirname(programRoot))).toLowerCase() === 'node_modules';
+}
+
+function programLayout(programRoot, pkg) {
+    if (!isLuker(pkg)) return 'standalone';
+    if (isDesktopBackendRoot(programRoot)) return 'luker-desktop';
+    if (isGlobalCliBackendRoot(programRoot)) return 'luker-global';
+    return 'standalone';
+}
+
+function hostContext(overrides = {}) {
+    const platform = overrides.platform || process.platform;
+    const env = overrides.env || process.env;
+    const homedir = overrides.homedir || os.homedir();
+    const cwd = overrides.cwd || process.cwd();
+    const appData = env.APPDATA || path.join(homedir, 'AppData', 'Roaming');
+    const localAppData = env.LOCALAPPDATA || path.join(homedir, 'AppData', 'Local');
+    const desktopDefaultUserData = env.LUKER_DESKTOP_DEFAULT_USER_DATA
+        ? path.resolve(env.LUKER_DESKTOP_DEFAULT_USER_DATA)
+        : platform === 'darwin'
+            ? path.join(homedir, 'Library', 'Application Support', 'Luker')
+            : platform === 'win32'
+                ? path.join(appData, 'Luker')
+                : path.join(env.XDG_CONFIG_HOME || path.join(homedir, '.config'), 'Luker');
+    const globalCliDataDir = platform === 'darwin'
+        ? path.join(homedir, 'Library', 'Application Support', 'Luker')
+        : platform === 'win32'
+            ? path.join(localAppData, 'Luker', 'Data')
+            : path.join(env.XDG_DATA_HOME || path.join(homedir, '.local', 'share'), 'Luker');
+    return { platform, env, homedir, cwd, appData, localAppData, desktopDefaultUserData, globalCliDataDir };
+}
+
+function resolveDesktopStorageRoot(ctx) {
+    if (ctx.env.LUKER_DESKTOP_USER_DATA) {
+        const target = path.resolve(ctx.env.LUKER_DESKTOP_USER_DATA);
+        assertNotSymlinkLeaf(target);
+        return canonicalizePath(target);
+    }
+    const pointerPath = path.join(ctx.desktopDefaultUserData, 'data-location.json');
+    if (!exists(pointerPath)) {
+        assertNotSymlinkLeaf(ctx.desktopDefaultUserData);
+        return canonicalizePath(ctx.desktopDefaultUserData);
+    }
+    assertNotSymlinkLeaf(pointerPath);
+    let parsed;
+    try { parsed = readJson(pointerPath); }
+    catch (error) { fail(`Invalid Luker Desktop data location record (${pointerPath}): ${error.message}`); }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
+        || (parsed.version !== undefined && parsed.version !== 1)
+        || typeof parsed.userData !== 'string' || !parsed.userData || !path.isAbsolute(parsed.userData)) {
+        fail(`Invalid Luker Desktop data location record: ${pointerPath}`);
+    }
+    if (parsed.pendingMoveTo !== undefined || parsed.pendingDeleteFrom !== undefined) {
+        fail(`Luker Desktop has an unfinished data directory migration (${pointerPath}). Open Luker once to finish it, close Luker, and rerun.`);
+    }
+    const target = path.resolve(parsed.userData);
+    assertNotSymlinkLeaf(target);
+    return canonicalizePath(target);
+}
+
+function resolveGlobalCliStorageRoot(ctx) {
+    assertNotSymlinkLeaf(ctx.globalCliDataDir);
+    return canonicalizePath(ctx.globalCliDataDir);
+}
+
+function isLukerWorkspaceInitialized(directory) {
+    try {
+        if (!exists(directory) || fs.lstatSync(directory).isSymbolicLink()) return false;
+        return exists(path.join(directory, 'config.yaml')) || exists(path.join(directory, 'data'));
+    } catch { return false; }
+}
+
+function ensureDesktopInitialized(storageRoot) {
+    if (!isLukerWorkspaceInitialized(storageRoot)) {
+        fail(`Luker Desktop data directory is not initialized (${storageRoot}). Start Luker once to complete initial setup, close it, and rerun.`);
+    }
+}
+
+function queryWindowsLukerUninstallDirs() {
+    if (process.platform !== 'win32') return [];
+    const dirs = [];
+    for (const hive of ['HKCU', 'HKLM']) {
+        const key = `${hive}\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${LUKER_UNINSTALL_GUID}`;
+        const result = spawnSync('reg', ['query', key, '/v', 'UninstallString'], {
+            encoding: 'utf8', timeout: 3000, windowsHide: true,
+        });
+        if (result.error || result.status !== 0) continue;
+        const match = /UninstallString\s+REG_\w+\s+(?:"([^"]+)"|([^\r\n]+?\.(?:exe|cmd)))(?:\s|$)/i.exec(result.stdout);
+        const exe = (match?.[1] || match?.[2] || '').trim();
+        if (exe) dirs.push(path.join(path.dirname(exe), 'resources', 'luker'));
+    }
+    return dirs;
+}
+
+function discoverDesktopProgramRoots(ctx, desktopStorageInitialized = false) {
+    const raw = [];
+    if (ctx.env.LUKER_BACKEND_ROOT) raw.push(path.resolve(ctx.env.LUKER_BACKEND_ROOT));
+    const execDir = path.dirname(process.execPath);
+    raw.push(path.join(execDir, 'resources', 'luker'), path.resolve(execDir, '../Resources/luker'));
+    if (ctx.platform === 'win32') {
+        raw.push(
+            path.join(ctx.localAppData, 'Programs', 'luker-desktop', 'resources', 'luker'),
+            path.join(ctx.localAppData, 'Programs', 'Luker', 'resources', 'luker'),
+        );
+        for (const base of [ctx.env.ProgramFiles, ctx.env['ProgramFiles(x86)']].filter(Boolean)) {
+            raw.push(path.join(base, 'Luker', 'resources', 'luker'), path.join(base, 'luker-desktop', 'resources', 'luker'));
+        }
+    } else if (ctx.platform === 'darwin') {
+        raw.push(
+            path.join(ctx.homedir, 'Applications', 'Luker.app', 'Contents', 'Resources', 'luker'),
+            '/Applications/Luker.app/Contents/Resources/luker',
+        );
+    } else {
+        raw.push(
+            '/opt/Luker/resources/luker',
+            '/opt/luker-desktop/resources/luker',
+            '/usr/lib/luker-desktop/resources/luker',
+            '/usr/lib/luker/resources/luker',
+        );
+    }
+    const valid = [];
+    const collect = list => {
+        for (const candidate of list) {
+            if (!candidate || !exists(candidate)) continue;
+            try {
+                const real = fs.realpathSync(candidate);
+                if (!valid.includes(real) && isDesktopBackendRoot(real) && hostInfo(real)) valid.push(real);
+            } catch { /* ignore invalid candidate */ }
+        }
+    };
+    collect(raw);
+    if (!valid.length && desktopStorageInitialized && ctx.platform === 'win32') {
+        collect(queryWindowsLukerUninstallDirs());
+    }
     return valid;
 }
 
-function findHost(options) {
-    if (options.host) return fs.realpathSync(path.resolve(options.host));
-    const valid = discoverHosts();
+function discoverGlobalCliProgramRoots(ctx) {
+    const raw = [];
+    for (const entry of (ctx.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+        const binDir = entry.replace(/^"(.*)"$/, '$1');
+        if (ctx.platform === 'win32') {
+            if (['luker.cmd', 'luker.ps1', 'luker'].some(name => exists(path.join(binDir, name)))) {
+                raw.push(
+                    path.join(binDir, 'node_modules', '@funnycups', 'luker'),
+                    path.resolve(binDir, '../node_modules/@funnycups/luker'),
+                    path.resolve(binDir, '../lib/node_modules/@funnycups/luker'),
+                );
+            }
+        } else {
+            const bin = path.join(binDir, 'luker');
+            if (exists(bin)) {
+                try { raw.push(path.resolve(path.dirname(fs.realpathSync(bin)), '..')); } catch { /* ignore */ }
+                raw.push(
+                    path.resolve(binDir, '../lib/node_modules/@funnycups/luker'),
+                    path.resolve(binDir, '../node_modules/@funnycups/luker'),
+                );
+            }
+        }
+    }
+    if (ctx.platform === 'win32') raw.push(path.join(ctx.appData, 'npm', 'node_modules', '@funnycups', 'luker'));
+    const valid = [];
+    for (const candidate of raw) {
+        if (!candidate || !exists(candidate)) continue;
+        try {
+            const real = fs.realpathSync(candidate);
+            if (!valid.includes(real) && isGlobalCliBackendRoot(real) && hostInfo(real)) valid.push(real);
+        } catch { /* ignore invalid candidate */ }
+    }
+    return valid;
+}
+
+function buildResolvedHost(programRoot, pkg, ctx, explicitMode = null) {
+    const mode = explicitMode || programLayout(programRoot, pkg);
+    if (mode === 'luker-desktop') {
+        const storageRoot = resolveDesktopStorageRoot(ctx);
+        ensureDesktopInitialized(storageRoot);
+        return { mode, programRoot, storageRoot, displayPath: desktopAppRootFromBackend(programRoot), pkg };
+    }
+    if (mode === 'luker-global') {
+        const storageRoot = resolveGlobalCliStorageRoot(ctx);
+        return { mode, programRoot, storageRoot, displayPath: programRoot, pkg };
+    }
+    return { mode: 'standalone', programRoot, storageRoot: programRoot, displayPath: programRoot, pkg };
+}
+
+function resolveHostCandidate(rawCandidate, ctx) {
+    const candidate = path.resolve(rawCandidate);
+    const wrappedBackend = desktopBackendFromWrapper(candidate);
+    if (wrappedBackend) {
+        return buildResolvedHost(wrappedBackend, hostInfo(wrappedBackend), ctx, 'luker-desktop');
+    }
+    if (exists(path.join(candidate, 'package.json'))) {
+        const real = fs.realpathSync(candidate);
+        return buildResolvedHost(real, hostInfo(real), ctx);
+    }
+    let desktopStorage = null;
+    let desktopError = null;
+    try { desktopStorage = resolveDesktopStorageRoot(ctx); }
+    catch (error) { desktopError = error; }
+    const matchesDesktop = sameLocation(candidate, ctx.desktopDefaultUserData, ctx.platform)
+        || (desktopStorage && sameLocation(candidate, desktopStorage, ctx.platform));
+    const globalStorage = resolveGlobalCliStorageRoot(ctx);
+    const matchesGlobal = sameLocation(candidate, globalStorage, ctx.platform);
+    if (matchesDesktop) {
+        if (desktopError) throw desktopError;
+        const desktopRoots = discoverDesktopProgramRoots(ctx, isLukerWorkspaceInitialized(desktopStorage));
+        if (desktopRoots.length) {
+            return buildResolvedHost(desktopRoots[0], hostInfo(desktopRoots[0]), ctx, 'luker-desktop');
+        }
+        if (matchesGlobal) {
+            const globalRoots = discoverGlobalCliProgramRoots(ctx);
+            if (globalRoots.length) {
+                return buildResolvedHost(globalRoots[0], hostInfo(globalRoots[0]), ctx, 'luker-global');
+            }
+        }
+        fail(`Cannot locate the Luker application directory for data folder: ${candidate}. Pass the extracted Luker app directory to --host.`);
+    }
+    if (matchesGlobal) {
+        const globalRoots = discoverGlobalCliProgramRoots(ctx);
+        if (!globalRoots.length) {
+            fail(`Cannot locate the global @funnycups/luker package for data folder: ${candidate}. Pass the @funnycups/luker package directory to --host.`);
+        }
+        return buildResolvedHost(globalRoots[0], hostInfo(globalRoots[0]), ctx, 'luker-global');
+    }
+    const real = fs.realpathSync(candidate);
+    return buildResolvedHost(real, hostInfo(real), ctx);
+}
+
+export function discoverHosts(overrides = {}) {
+    const ctx = hostContext(overrides);
+    const isDiscoverable = resolved => resolved.mode === 'standalone' || isLukerWorkspaceInitialized(resolved.storageRoot);
+    // Running from a host (or one of its subdirectories) is an explicit context.
+    // Prefer it over a different installation under HOME.
+    let current = ctx.cwd;
+    while (true) {
+        try {
+            const resolved = resolveHostCandidate(current, ctx);
+            if (isDiscoverable(resolved)) return [resolved.displayPath];
+        } catch { /* continue upward */ }
+        if (path.dirname(current) === current) break;
+        current = path.dirname(current);
+    }
+    const resolvedList = [];
+    const seenWorkspaces = new Set();
+    const addResolved = resolved => {
+        if (!isDiscoverable(resolved)) return;
+        const key = ctx.platform === 'win32' ? resolved.storageRoot.toLowerCase() : resolved.storageRoot;
+        if (seenWorkspaces.has(key)) return;
+        seenWorkspaces.add(key);
+        resolvedList.push(resolved.displayPath);
+    };
+    const candidates = [path.join(ctx.homedir, 'SillyTavern'), path.join(ctx.homedir, 'Luker')];
+    let cursor = path.dirname(fileURLToPath(import.meta.url));
+    while (path.dirname(cursor) !== cursor) { candidates.push(cursor); cursor = path.dirname(cursor); }
+    for (const candidate of candidates) {
+        if (!exists(candidate)) continue;
+        try { addResolved(resolveHostCandidate(candidate, ctx)); } catch { /* ignore */ }
+    }
+    try {
+        const desktopStorage = resolveDesktopStorageRoot(ctx);
+        if (isLukerWorkspaceInitialized(desktopStorage)) {
+            for (const root of discoverDesktopProgramRoots(ctx, true)) {
+                try { addResolved(buildResolvedHost(root, hostInfo(root), ctx, 'luker-desktop')); } catch { /* ignore */ }
+            }
+        }
+    } catch { /* ignore broken desktop pointer during broad scan */ }
+    try {
+        const globalStorage = resolveGlobalCliStorageRoot(ctx);
+        if (isLukerWorkspaceInitialized(globalStorage)) {
+            for (const root of discoverGlobalCliProgramRoots(ctx)) {
+                try { addResolved(buildResolvedHost(root, hostInfo(root), ctx, 'luker-global')); } catch { /* ignore */ }
+            }
+        }
+    } catch { /* ignore */ }
+    return resolvedList;
+}
+
+function findHost(options, overrides = {}) {
+    const ctx = hostContext(overrides);
+    if (options.host) return resolveHostCandidate(options.host, ctx);
+    const valid = discoverHosts(ctx);
     if (valid.length !== 1) fail('Specify --host PATH (no unique host found).');
-    return valid[0];
+    return resolveHostCandidate(valid[0], ctx);
 }
 
 export function editConfig(text, yaml, preserve = false) {
@@ -411,32 +739,48 @@ function prepareRemote(component, options, log) {
     log(`${c.name}: ${c.oldHead?.slice(0, 8) || 'existing/new'} -> ${c.newHead.slice(0, 8)} (${c.mode === 'tag' ? `tag ${c.tag}` : `${c.branch}, commit mode`})`);
 }
 
-export function install(options, log = console.log) {
+export function install(options, log = console.log, hostOverrides = {}) {
     validateOptions(options);
     if (Number(process.versions.node.split('.')[0]) < 20) fail('Node.js >= 20 is required.');
-    const root = findHost(options);
+    const { mode: hostMode, programRoot, storageRoot: root, pkg } = findHost(options, hostOverrides);
+    const lukerHost = isLuker(pkg);
     const termux = Boolean(process.env.TERMUX_VERSION || /\/com\.termux\//.test(process.env.PREFIX || ''));
-    if (termux && /^\/(sdcard|storage|mnt\/media_rw)(\/|$)/.test(root)) fail('Termux host must be in its private $HOME, not Android shared storage.');
-    const pkg = hostInfo(root);
+    if (termux && [programRoot, root].some(dir => /^\/(sdcard|storage|mnt\/media_rw)(\/|$)/.test(dir))) fail('Termux host must be in its private $HOME, not Android shared storage.');
     const configPath = path.resolve(root, options.config || 'config.yaml');
     safePath(root, configPath);
     if (options.update && !exists(configPath)) fail('Cannot update without the existing host config. Specify the active config with --config PATH.');
-    const configSource = exists(configPath) ? configPath : path.join(root, 'default/config.yaml');
+    const configSource = exists(configPath) ? configPath : path.join(programRoot, 'default/config.yaml');
     if (!exists(configSource)) fail('No config.yaml or default/config.yaml found. Start the host once first.');
     let yaml;
-    try { yaml = createRequire(path.join(root, 'package.json'))('yaml'); }
+    try { yaml = createRequire(path.join(programRoot, 'package.json'))('yaml'); }
     catch (error) { fail(`Cannot load the host yaml dependency; ensure the host environment is complete. ${error.message}`); }
     const original = fs.readFileSync(configSource, 'utf8');
     const { config, next } = editConfig(original, yaml, options.update);
     if (config.dataRoot !== undefined && typeof config.dataRoot !== 'string') fail('dataRoot must be a string.');
-    const dataRoot = path.resolve(root, options['data-root'] || config.dataRoot || './data');
+    const dataRoot = path.resolve(root, options['data-root'] || (hostMode === 'standalone' && config.dataRoot) || './data');
     const actualDataRoot = exists(dataRoot) ? fs.realpathSync(dataRoot) : dataRoot;
     for (const key of ['serverPluginsPath', 'globalExtensionsPath']) {
         if (config[key] !== undefined && typeof config[key] !== 'string') fail(`${key} must be a string.`);
     }
-    if (pkg.name !== 'luker' && (options['plugins-path'] || options['extensions-path'])) fail('Custom plugin paths are supported only for Luker.');
-    const pluginsDir = path.resolve(root, options['plugins-path'] || (pkg.name === 'luker' && config.serverPluginsPath) || 'plugins');
-    const globalDir = path.resolve(root, options['extensions-path'] || (pkg.name === 'luker' && config.globalExtensionsPath) || 'public/scripts/extensions/third-party');
+    if (!lukerHost && (options['plugins-path'] || options['extensions-path'])) fail('Custom plugin paths are supported only for Luker.');
+    const pluginsDir = hostMode === 'luker-desktop'
+        ? path.resolve(root, options['plugins-path'] || 'plugins')
+        : hostMode === 'luker-global'
+            ? (options['plugins-path']
+                ? path.resolve(root, options['plugins-path'])
+                : (config.serverPluginsPath && config.serverPluginsPath !== './plugins'
+                    ? path.resolve(programRoot, config.serverPluginsPath)
+                    : path.join(root, 'plugins')))
+            : path.resolve(root, options['plugins-path'] || (lukerHost && config.serverPluginsPath) || 'plugins');
+    const globalDir = hostMode === 'luker-desktop'
+        ? path.resolve(root, options['extensions-path'] || 'extensions/third-party')
+        : hostMode === 'luker-global'
+            ? (options['extensions-path']
+                ? path.resolve(root, options['extensions-path'])
+                : (config.globalExtensionsPath && config.globalExtensionsPath !== './public/scripts/extensions/third-party'
+                    ? path.resolve(programRoot, config.globalExtensionsPath)
+                    : path.join(root, 'extensions/third-party')))
+            : path.resolve(root, options['extensions-path'] || (lukerHost && config.globalExtensionsPath) || 'public/scripts/extensions/third-party');
     const all = [FRONTEND, SERVER].map(name => ({
         name, target: path.join(name === SERVER ? pluginsDir : globalDir, name),
         branch: options.branch || (options.tag || !options.update ? 'main' : undefined),
@@ -477,14 +821,17 @@ export function install(options, log = console.log) {
             else checkExisting(component, options['replace-modified']);
             if (options['local-source']) {
                 component.source = fs.realpathSync(path.resolve(options['local-source'], component.name));
-                if (inside(component.source, root) || inside(root, component.source)) fail('Local source and host must be separate directories.');
+                if (inside(component.source, root) || inside(root, component.source)
+                    || inside(component.source, programRoot) || inside(programRoot, component.source)) {
+                    fail('Local source and host must be separate directories.');
+                }
                 validatePayload(component.source, component.name);
             }
         });
     }
     if (!active().length) fail(`Nothing was updated: ${components.map(c => `${c.name}: ${c.blocked}`).join(' ')}`);
     rejectDuplicates(globalDir, pluginsDir, dataRoot, active());
-    log(`Host: ${pkg.name} ${pkg.version} — ${root}${termux ? ' (Termux)' : ''}`);
+    log(`Host: ${pkg.name} ${pkg.version} — ${programRoot}${root !== programRoot ? ` (workspace: ${root})` : ''}${termux ? ' (Termux)' : ''}`);
     log(`Config: ${configPath}\nData: ${dataRoot}\nScope: ${options.update ? 'keep existing installation locations' : 'all users (global extensions)'}`);
     for (const c of active()) {
         const mode = selectUpdateMode({ branch: c.branch, mode: options.mode, tag: options.tag, commit: options[c.name === FRONTEND ? 'frontend-commit' : 'server-commit'] });
@@ -499,6 +846,7 @@ export function install(options, log = console.log) {
     const hadConfig = exists(configPath);
     const configMode = hadConfig ? fs.statSync(configPath).mode : 0o600;
     let pendingConfig;
+    fs.mkdirSync(root, { recursive: true, mode: 0o700 });
     fs.mkdirSync(lock); // atomic exclusion between installers
     try {
         work = fs.mkdtempSync(path.join(root, '.paygo-install-stage-'));
@@ -548,7 +896,7 @@ export function install(options, log = console.log) {
         fs.chmodSync(backup, 0o700);
         if (hadConfig) fs.copyFileSync(configPath, path.join(backup, 'config.yaml'));
         fs.writeFileSync(path.join(backup, 'restore.json'), JSON.stringify({
-            host: root, configPath, hadConfig,
+            host: root, ...(programRoot !== root ? { programRoot } : {}), configPath, hadConfig,
             components: components.map(c => ({ name: c.name, target: c.target, existed: exists(c.target), changed: replacing(c) })),
         }, null, 2), { mode: 0o600 });
         for (const c of components) {

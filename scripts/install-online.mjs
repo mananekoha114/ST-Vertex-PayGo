@@ -51,7 +51,7 @@ export async function runOnline(args = process.argv.slice(2)) {
             if (candidates.length) {
                 console.log('发现多个宿主，请选择要安装的目录：');
                 candidates.forEach((candidate, index) => console.log(`  ${index + 1}. ${candidate}`));
-            } else console.log('未找到酒馆目录。请输入包含 server.js 和 config.yaml 的 SillyTavern / Luker 文件夹路径。');
+            } else console.log('未找到酒馆目录。请输入 SillyTavern 或 Luker（源码目录、桌面端安装目录或数据目录）路径。');
             const prompt = createInterface({ input: process.stdin, output: process.stdout });
             try {
                 options.host = normalizeHostAnswer(await prompt.question(candidates.length ? '序号或完整路径：' : '酒馆路径：'), candidates);

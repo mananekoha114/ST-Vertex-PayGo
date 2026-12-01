@@ -3,15 +3,55 @@
 (
 # Keep the full implementation inside a function so truncated downloads cannot run it.
 paygo_update() (
+    host_arg=${PAYGO_HOST:-}
+    prev_is_host=0
     for arg do
+        if [ "$prev_is_host" -eq 1 ]; then
+            host_arg=$arg
+            prev_is_host=0
+        fi
         case "$arg" in
             --help|-h)
                 printf '%s\n' 'Usage: sh update.sh [update options]' 'Updates an existing PayGo installation. Requires Node.js 20+ and Git. PAYGO_HOST selects the host; PAYGO_BRANCH overrides the installed branch.' 'PAYGO_INSTALLER_REF selects the installer branch/tag (default: main).'
                 exit 0 ;;
+            --host) prev_is_host=1 ;;
         esac
     done
-    command -v node >/dev/null 2>&1 || { printf '%s\n' 'Node.js 20 or newer is required.' >&2; exit 1; }
-    node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' </dev/null >/dev/null 2>&1 || { printf '%s\n' 'Node.js 20 or newer is required.' >&2; exit 1; }
+    node_bin=
+    electron_node=0
+    if command -v node >/dev/null 2>&1 &&
+        node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' </dev/null >/dev/null 2>&1; then
+        node_bin=node
+    else
+        for cand in \
+            ${host_arg:+"$host_arg/Contents/MacOS/Luker"} \
+            ${host_arg:+"$host_arg/../../MacOS/Luker"} \
+            ${host_arg:+"$host_arg/luker-desktop"} \
+            ${host_arg:+"$host_arg/Luker"} \
+            ${host_arg:+"$host_arg/../../luker-desktop"} \
+            ${host_arg:+"$host_arg/../../Luker"} \
+            "${HOME:-}/Applications/Luker.app/Contents/MacOS/Luker" \
+            "/Applications/Luker.app/Contents/MacOS/Luker" \
+            "/opt/Luker/luker-desktop" \
+            "/opt/Luker/Luker" \
+            "/opt/luker-desktop/luker-desktop" \
+            "/usr/lib/luker-desktop/luker-desktop"; do
+            [ -n "$cand" ] && [ -x "$cand" ] || continue
+            if ELECTRON_RUN_AS_NODE=1 "$cand" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' </dev/null >/dev/null 2>&1; then
+                node_bin=$cand
+                electron_node=1
+                break
+            fi
+        done
+    fi
+    [ -n "$node_bin" ] || { printf '%s\n' 'Node.js 20 or newer is required.' >&2; exit 1; }
+    run_node() {
+        if [ "$electron_node" -eq 1 ]; then
+            ELECTRON_RUN_AS_NODE=1 "$node_bin" "$@"
+        else
+            "$node_bin" "$@"
+        fi
+    }
     command -v git >/dev/null 2>&1 || { printf '%s\n' 'Git is required.' >&2; exit 1; }
     installer_ref=${PAYGO_INSTALLER_REF:-main}
     case "$installer_ref" in
@@ -46,9 +86,9 @@ paygo_update() (
     printf '%s\n' 'Downloading the PayGo updater...'
     git clone --depth 1 --single-branch --branch "$installer_ref" -- https://github.com/mananekoha114/ST-Vertex-PayGo.git "$temp_dir/source" </dev/null >/dev/null 2>&1 || { printf '%s\n' 'Unable to download the PayGo installer.' >&2; exit 1; }
     if ( : </dev/tty ) 2>/dev/null; then
-        node "$temp_dir/source/scripts/install-online.mjs" --update "$@" </dev/tty
+        run_node "$temp_dir/source/scripts/install-online.mjs" --update "$@" </dev/tty
     else
-        node "$temp_dir/source/scripts/install-online.mjs" --update "$@" </dev/null
+        run_node "$temp_dir/source/scripts/install-online.mjs" --update "$@" </dev/null
     fi
     exit "$?"
 )

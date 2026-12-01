@@ -28,8 +28,8 @@ function derive(extension) {
     if (extension === 'sh') {
         text = replaceExactly(text, 'paygo_bootstrap', 'paygo_update', 2);
         text = replaceExactly(text,
-            'node "$temp_dir/source/scripts/install-online.mjs" "$@"',
-            'node "$temp_dir/source/scripts/install-online.mjs" --update "$@"', 2);
+            'run_node "$temp_dir/source/scripts/install-online.mjs" "$@"',
+            'run_node "$temp_dir/source/scripts/install-online.mjs" --update "$@"', 2);
         text = replaceExactly(text, '#!/bin/sh\n', `#!/bin/sh\n# Generated from ${sourceName} by scripts/sync-update-launchers.mjs; do not edit directly.\n`);
     } else {
         text = replaceExactly(text, '$forwardArgs = @($args)', "$forwardArgs = @('--update') + @($args)");

@@ -97,3 +97,59 @@ test('recent message count defaults, normalizes and persists globally', () => {
     assert.deepEqual(current.extensionSettings['vertex-paygo-costs'].prices, {});
     api.destroy();
 });
+
+test('listConversations resolves character/group owner names and marks current conversation', () => {
+    const { current, api } = fixture();
+    current.characters = [
+        { avatar: 'alice.png', name: 'Alice' },
+        { avatar: 'bob.png' },
+    ];
+    current.groups = [
+        { id: 42, name: 'Party Chat' },
+    ];
+
+    const charChat1 = api.captureUsageContext();
+    current.characterId = 1;
+    current.chatId = 'chat-b';
+    const charChat2 = api.captureUsageContext();
+    current.groupId = '42';
+    current.chatId = 'group-session';
+    const groupChat = api.captureUsageContext();
+
+    // Malformed entries in saved settings are skipped safely.
+    current.extensionSettings['vertex-paygo-costs'].conversations['not-json'] = 'bad-1';
+    current.extensionSettings['vertex-paygo-costs'].conversations[JSON.stringify(['unknown', 'x', 'y'])] = 'bad-2';
+    current.extensionSettings['vertex-paygo-costs'].conversations[JSON.stringify(['character', 'alice.png', 'empty'])] = '';
+
+    const listed = api.listConversations();
+    assert.deepEqual(listed, [
+        {
+            chatId: charChat1,
+            ownerType: 'character',
+            ownerId: 'alice.png',
+            ownerName: 'Alice',
+            chatName: 'chat-a',
+            isCurrent: false,
+        },
+        {
+            chatId: charChat2,
+            ownerType: 'character',
+            ownerId: 'bob.png',
+            ownerName: 'bob.png',
+            chatName: 'chat-b',
+            isCurrent: false,
+        },
+        {
+            chatId: groupChat,
+            ownerType: 'group',
+            ownerId: '42',
+            ownerName: 'Party Chat',
+            chatName: 'group-session',
+            isCurrent: true,
+        },
+    ]);
+
+    current.chatId = undefined;
+    assert.equal(api.listConversations().every(item => item.isCurrent === false), true);
+    api.destroy();
+});

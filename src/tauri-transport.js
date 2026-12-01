@@ -23,9 +23,202 @@ import {
 
 const GENERATE_PATH = '/api/backends/chat-completions/generate';
 const REQUEST_STATE = '__vertexPayGoTauriRequestState';
+const MODEL_TARGET_KIND = 'tauritavern.modelTarget';
+const SECRET_KEYS = Object.freeze({
+    [AI_STUDIO_SOURCE]: 'api_key_makersuite',
+    vertexaiExpress: 'api_key_vertexai',
+    vertexaiFull: 'vertexai_service_account_json',
+});
+const GOOGLE_SOURCE_ALIASES = Object.freeze({
+    vertexai: VERTEX_SOURCE,
+    'vertex-ai': VERTEX_SOURCE,
+    'vertex ai': VERTEX_SOURCE,
+    makersuite: AI_STUDIO_SOURCE,
+    google: AI_STUDIO_SOURCE,
+    gemini: AI_STUDIO_SOURCE,
+});
 
 function isRecord(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function nonEmptyString(value) {
+    return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+function sanitizeCredentialLabel(value, forbiddenSecrets = []) {
+    if (typeof value !== 'string') return null;
+    const cleaned = value.replace(/[\x00-\x1F\x7F]+/gu, ' ').trim();
+    if (!cleaned) return null;
+    if (/AIza[0-9A-Za-z_-]{20,}/u.test(cleaned)
+        || /-----BEGIN[\sA-Z]*PRIVATE KEY-----/iu.test(cleaned)
+        || /"private_key"\s*:/iu.test(cleaned)) {
+        return null;
+    }
+    for (const secret of forbiddenSecrets) {
+        if (typeof secret === 'string' && secret.trim().length >= 4 && cleaned.includes(secret.trim())) {
+            return null;
+        }
+    }
+    return cleaned.slice(0, 120);
+}
+
+function normalizeProxyCredential(rawUrl, forbiddenSecrets = []) {
+    if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+    try {
+        const url = new URL(rawUrl.trim());
+        const normalizedPath = url.pathname.replace(/\/+$/u, '');
+        const normalized = `${url.origin}${normalizedPath}`;
+        const labelRaw = `${url.host}${normalizedPath && normalizedPath !== '/' ? normalizedPath : ''}`;
+        return {
+            credentialId: `proxy:${normalized.slice(0, 200)}`,
+            credentialLabel: sanitizeCredentialLabel(labelRaw, forbiddenSecrets),
+            priority: 1,
+        };
+    } catch {
+        return null;
+    }
+}
+
+function resolveAuthMode(source, data, profile, vertexDefaults) {
+    if (source !== VERTEX_SOURCE) return undefined;
+    const raw = data?.vertexai_auth_mode
+        ?? profile?.vertexai_auth_mode
+        ?? profile?.['vertexai-auth-mode']
+        ?? vertexDefaults?.vertexai_auth_mode;
+    return raw !== undefined && String(raw).trim() !== ''
+        ? String(raw).trim().toLowerCase()
+        : undefined;
+}
+
+function secretKeyFor(source, authMode) {
+    if (source === AI_STUDIO_SOURCE) return SECRET_KEYS[AI_STUDIO_SOURCE];
+    if (source === VERTEX_SOURCE) return authMode === 'full' ? SECRET_KEYS.vertexaiFull : SECRET_KEYS.vertexaiExpress;
+    return null;
+}
+
+function normalizeTargetSource(value) {
+    return GOOGLE_SOURCE_ALIASES[String(value ?? '').trim().toLowerCase()] ?? '';
+}
+
+function activeConnectionProfile(context, source, explicitProfile) {
+    if (isRecord(explicitProfile)) return explicitProfile;
+    const cm = context?.extensionSettings?.connectionManager;
+    const selectedId = nonEmptyString(cm?.selectedProfile);
+    if (!selectedId || !Array.isArray(cm?.profiles)) return null;
+    return cm.profiles.find(item => isRecord(item)
+        && String(item.id ?? '').trim() === selectedId
+        && (!item.mode || item.mode === 'cc')
+        && profileSource(item) === source) ?? null;
+}
+
+function matchModelTarget(context, data, profile, source, model, region) {
+    if (profile?.kind === MODEL_TARGET_KIND && nonEmptyString(profile.id)) {
+        return profile;
+    }
+    const cm = context?.extensionSettings?.connectionManager;
+    const targets = Array.isArray(cm?.modelTargets) ? cm.modelTargets : [];
+    const supported = targets.filter(target => isRecord(target)
+        && (!target.kind || target.kind === MODEL_TARGET_KIND)
+        && (!target.mode || target.mode === 'cc')
+        && normalizeTargetSource(target.api) === source
+        && nonEmptyString(target.id));
+    if (supported.length === 0) return null;
+    const explicitId = [
+        data?.modelTargetId, data?.model_target_id, data?.connectionId, data?.connection_id,
+        profile?.id, cm?.selectedProfile,
+    ].map(nonEmptyString).find(Boolean);
+    if (explicitId) {
+        const byId = supported.find(target => String(target.id).trim() === explicitId);
+        if (byId) return byId;
+    }
+    const cleanModel = nonEmptyString(model);
+    if (!cleanModel) return null;
+    const cleanRegion = typeof region === 'string' ? region.trim().toLowerCase() : '';
+    const matches = supported.filter(target => {
+        if (String(target.model ?? '').trim() !== cleanModel) return false;
+        if (source === VERTEX_SOURCE && cleanRegion && nonEmptyString(target['api-url'])) {
+            return String(target['api-url']).trim().toLowerCase() === cleanRegion;
+        }
+        return true;
+    });
+    return matches.length === 1 ? matches[0] : null;
+}
+
+function resolveCredentialMeta({ data, profile: explicitProfile, context, source, model, region, vertexDefaults }) {
+    const profile = activeConnectionProfile(context, source, explicitProfile);
+    const forbiddenSecrets = [
+        data?.proxy_password,
+        profile?.proxy_password,
+        profile?.['proxy-password'],
+    ].filter(value => typeof value === 'string' && value.trim());
+
+    const rawProxy = nonEmptyString(data?.reverse_proxy)
+        ?? nonEmptyString(profile?.reverse_proxy)
+        ?? nonEmptyString(profile?.reverseProxy)
+        ?? nonEmptyString(profile?.['reverse-proxy']);
+    if (rawProxy) {
+        const proxyMeta = normalizeProxyCredential(rawProxy, forbiddenSecrets);
+        if (proxyMeta) return proxyMeta;
+    }
+
+    const authMode = resolveAuthMode(source, data, profile, vertexDefaults);
+    const secretKey = secretKeyFor(source, authMode);
+    const secretEntries = secretKey && Array.isArray(context?.secret_state?.[secretKey])
+        ? context.secret_state[secretKey]
+        : null;
+
+    const explicitSecretId = nonEmptyString(data?.secret_id)
+        ?? nonEmptyString(profile?.['secret-id'])
+        ?? nonEmptyString(profile?.secret_id);
+    if (explicitSecretId && secretKey) {
+        const matched = secretEntries?.find(entry => isRecord(entry)
+            && typeof entry.id === 'string' && entry.id.trim() === explicitSecretId);
+        const label = sanitizeCredentialLabel(matched?.label, forbiddenSecrets)
+            ?? sanitizeCredentialLabel(profile?.name, forbiddenSecrets);
+        return {
+            credentialId: `secret:${secretKey}:${explicitSecretId.slice(0, 128)}`,
+            credentialLabel: label,
+            priority: 2,
+        };
+    }
+
+    if (secretEntries && secretKey) {
+        const activeEntry = secretEntries.find(entry => entry?.active && typeof entry.id === 'string' && entry.id.trim());
+        if (activeEntry) {
+            return {
+                credentialId: `secret:${secretKey}:${activeEntry.id.trim().slice(0, 128)}`,
+                credentialLabel: sanitizeCredentialLabel(activeEntry.label, forbiddenSecrets),
+                priority: 3,
+            };
+        }
+    }
+
+    const target = matchModelTarget(context, data, profile, source, model, region);
+    if (target) {
+        const targetId = String(target.id).trim();
+        const targetName = nonEmptyString(target.name) ?? nonEmptyString(target.model) ?? targetId;
+        return {
+            credentialId: `target:${targetId.slice(0, 180)}`,
+            credentialLabel: sanitizeCredentialLabel(`Agent · ${targetName}`, forbiddenSecrets),
+            priority: 4,
+        };
+    }
+
+    const profileId = nonEmptyString(profile?.id);
+    if (profileId) {
+        return {
+            credentialId: `profile:${profileId.slice(0, 180)}`,
+            credentialLabel: sanitizeCredentialLabel(profile.name ?? profileId, forbiddenSecrets),
+            priority: 4,
+        };
+    }
+
+    return {
+        credentialId: `default:${source}:${authMode || 'default'}`,
+        credentialLabel: null,
+        priority: 5,
+    };
 }
 
 function sourceOf(data) {
@@ -255,7 +448,8 @@ function stateFromData({ data, context, yaml, presetName, fallback = true, state
     return { ...DEFAULT_STATE };
 }
 
-function metadataFor({ data, state, target, captureUsageContext, getUsagePrice, startedAt,
+function metadataFor({ data, state, target, context, profile, background: suppliedBackground,
+    captureUsageContext, getUsagePrice, startedAt,
     existing, chatId: suppliedChatId, price: suppliedPrice, vertexDefaults }) {
     const source = sourceOf(data);
     const model = modelOf(data);
@@ -271,6 +465,28 @@ function metadataFor({ data, state, target, captureUsageContext, getUsagePrice, 
         : Object.hasOwn(prior ?? {}, 'chatId')
             ? prior.chatId
             : safeCall(captureUsageContext, data, state);
+    const resolvedChatId = chatId ?? null;
+    const effectiveBackground = suppliedBackground ?? (prior?.background === true);
+    const requestOrigin = effectiveBackground
+        ? (resolvedChatId ? 'chat-background' : 'background')
+        : (resolvedChatId ? 'chat' : 'background');
+    const resolvedCredential = resolveCredentialMeta({
+        data,
+        profile,
+        context,
+        source,
+        model,
+        region,
+        vertexDefaults,
+    });
+    const keepPriorCredential = Boolean(prior?.credentialId)
+        && typeof prior?.credentialPriority === 'number'
+        && prior.credentialPriority < 5
+        && (resolvedCredential.priority > prior.credentialPriority
+            || (resolvedCredential.priority === prior.credentialPriority && resolvedCredential.priority > 2));
+    const credentialId = keepPriorCredential ? prior.credentialId : resolvedCredential.credentialId;
+    const credentialLabel = keepPriorCredential ? (prior.credentialLabel ?? null) : resolvedCredential.credentialLabel;
+    const credentialPriority = keepPriorCredential ? prior.credentialPriority : resolvedCredential.priority;
     const price = suppliedPrice !== undefined
         ? suppliedPrice
         : Object.hasOwn(prior ?? {}, 'price')
@@ -280,7 +496,7 @@ function metadataFor({ data, state, target, captureUsageContext, getUsagePrice, 
         ...(prior ?? {}),
         id: makeRequestId(target),
         ...(prior?.id ? { id: prior.id } : {}),
-        chatId: chatId ?? null,
+        chatId: resolvedChatId,
         source,
         model,
         ...(region !== undefined ? { region } : {}),
@@ -289,6 +505,10 @@ function metadataFor({ data, state, target, captureUsageContext, getUsagePrice, 
         stream: Boolean(data?.stream),
         price: price ?? null,
         startedAt: prior?.startedAt ?? startedAt ?? Date.now(),
+        credentialId,
+        credentialLabel,
+        credentialPriority,
+        requestOrigin,
         state: normalizeState(state),
     };
 }
@@ -329,32 +549,39 @@ function validationError(validation) {
     return error;
 }
 
+function usageMetadataPayload(metadata) {
+    return {
+        id: metadata.id,
+        chatId: metadata.chatId ?? null,
+        source: metadata.source,
+        model: metadata.model,
+        ...(metadata.region !== undefined ? { region: metadata.region } : {}),
+        tier: metadata.tier,
+        paygoOnly: metadata.paygoOnly,
+        stream: metadata.stream,
+        price: metadata.price,
+        startedAt: metadata.startedAt,
+        credentialId: metadata.credentialId ?? null,
+        credentialLabel: metadata.credentialLabel ?? null,
+        requestOrigin: metadata.requestOrigin ?? (metadata.chatId ? 'chat' : 'background'),
+    };
+}
+
 function callFailure(usageClient, error, metadata) {
     try {
         // createTauriUsageClient uses (metadata, error), matching its
         // observeResponse metadata shape.  Keep the guard for injected
         // clients so accounting failures never alter request semantics.
-        if (metadata?.id && metadata.chatId) usageClient?.recordFailure?.(metadata, error);
+        if (metadata?.id) usageClient?.recordFailure?.(usageMetadataPayload(metadata), error);
     } catch {
         // Accounting must never change the request failure semantics.
     }
 }
 
 function callObservation(usageClient, response, metadata, signal) {
-    if (typeof usageClient?.observeResponse !== 'function' || !metadata?.id || !metadata.chatId) return response;
+    if (typeof usageClient?.observeResponse !== 'function' || !metadata?.id) return response;
     try {
-        const result = usageClient.observeResponse(response, {
-            id: metadata.id,
-            chatId: metadata.chatId,
-            source: metadata.source,
-            model: metadata.model,
-            ...(metadata.region !== undefined ? { region: metadata.region } : {}),
-            tier: metadata.tier,
-            paygoOnly: metadata.paygoOnly,
-            stream: metadata.stream,
-            price: metadata.price,
-            startedAt: metadata.startedAt,
-        }, { signal });
+        const result = usageClient.observeResponse(response, usageMetadataPayload(metadata), { signal });
         if (result && typeof result.then === 'function') {
             void result.catch(error => callFailure(usageClient, error, metadata));
         }
@@ -426,13 +653,14 @@ export function installTauriTransport({
             // exclude list is rejected again at the final fetch boundary.
             const marked = markPayload(data, state, {
                 target,
+                context,
                 captureUsageContext,
                 getUsagePrice,
                 vertexDefaults: context?.chatCompletionSettings,
                 startedAt: Date.now(),
             });
             data[REQUEST_STATE] = marked[REQUEST_STATE];
-            if (data[REQUEST_STATE].background !== true && !data[REQUEST_STATE].messageCostToken) {
+            if (data[REQUEST_STATE].background !== true && data[REQUEST_STATE].chatId && !data[REQUEST_STATE].messageCostToken) {
                 data[REQUEST_STATE].messageCostToken = observeCost('capture', data, data[REQUEST_STATE].chatId) ?? null;
             }
         } catch (error) {
@@ -441,13 +669,14 @@ export function installTauriTransport({
             // policy and fail closed (for example on an exclude conflict).
             const marked = markPayload(data, state, {
                 target,
+                context,
                 captureUsageContext,
                 getUsagePrice,
                 vertexDefaults: context?.chatCompletionSettings,
                 startedAt: Date.now(),
             });
             data[REQUEST_STATE] = marked[REQUEST_STATE];
-            if (data[REQUEST_STATE].background !== true && !data[REQUEST_STATE].messageCostToken) {
+            if (data[REQUEST_STATE].background !== true && data[REQUEST_STATE].chatId && !data[REQUEST_STATE].messageCostToken) {
                 data[REQUEST_STATE].messageCostToken = observeCost('capture', data, data[REQUEST_STATE].chatId) ?? null;
             }
             notifyBlocked(notifyError, localize, error);
@@ -470,6 +699,8 @@ export function installTauriTransport({
             const state = stateFromData({ data, context, yaml, presetName, fallback: true, stateProvider });
             const marked = markPayload(data, state, {
                 target,
+                context,
+                background: true,
                 captureUsageContext,
                 getUsagePrice,
                 vertexDefaults: context?.chatCompletionSettings,
@@ -495,6 +726,8 @@ export function installTauriTransport({
             const state = stateFromData({ data, context, yaml, fallback: true, stateProvider });
             const marked = markPayload(data, state, {
                 target,
+                context,
+                background: true,
                 captureUsageContext,
                 getUsagePrice,
                 vertexDefaults: context?.chatCompletionSettings,
@@ -538,6 +771,9 @@ export function installTauriTransport({
                     data: { ...profileData, ...payload },
                     state: normalizeState(state),
                     target,
+                    context,
+                    profile,
+                    background: true,
                     captureUsageContext,
                     getUsagePrice,
                     vertexDefaults: context?.chatCompletionSettings,
@@ -648,6 +884,8 @@ export function installTauriTransport({
                 data: prepared,
                 state: validationState,
                 target,
+                context,
+                background: requestMetadata?.background === true,
                 captureUsageContext,
                 getUsagePrice,
                 vertexDefaults,

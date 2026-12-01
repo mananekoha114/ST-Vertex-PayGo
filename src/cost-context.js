@@ -57,6 +57,52 @@ export function createCostContext({ getContext, idFactory = createConversationId
         return key ? settings(context).conversations[key] ?? null : null;
     }
 
+    function listConversations() {
+        const context = getContext();
+        const conversations = settings(context).conversations;
+        const currentKey = identity(context);
+        const currentChatId = currentKey ? conversations[currentKey] ?? null : null;
+        const characters = Array.isArray(context.characters)
+            ? context.characters
+            : Object.values(context.characters ?? {});
+        const groups = Array.isArray(context.groups)
+            ? context.groups
+            : Object.values(context.groups ?? {});
+        const result = [];
+        for (const [key, chatId] of Object.entries(conversations)) {
+            if (typeof chatId !== 'string' || !chatId) continue;
+            let parsed;
+            try {
+                parsed = JSON.parse(key);
+            } catch {
+                continue;
+            }
+            if (!Array.isArray(parsed) || parsed.length !== 3) continue;
+            const [ownerType, rawOwnerId, rawChatName] = parsed;
+            if (ownerType !== 'character' && ownerType !== 'group') continue;
+            const ownerId = rawOwnerId == null ? '' : String(rawOwnerId);
+            const chatName = rawChatName == null ? '' : String(rawChatName);
+            if (!ownerId) continue;
+            let ownerName = ownerId;
+            if (ownerType === 'character') {
+                const character = characters.find(c => c?.avatar === ownerId);
+                ownerName = character?.name || ownerId;
+            } else {
+                const group = groups.find(g => g?.id != null && String(g.id) === String(ownerId));
+                ownerName = group?.name || ownerId;
+            }
+            result.push({
+                chatId,
+                ownerType,
+                ownerId,
+                ownerName,
+                chatName,
+                isCurrent: chatId === currentChatId,
+            });
+        }
+        return result;
+    }
+
     function getMessageCostPlacement() {
         return normalizeMessageCostPlacement(settings().messageCostPlacement);
     }
@@ -171,7 +217,7 @@ export function createCostContext({ getContext, idFactory = createConversationId
     const context = getContext();
     if (context.eventTypes?.CHAT_RENAMED) context.eventSource?.on(context.eventTypes.CHAT_RENAMED, renamed);
 
-    return { getChatId, captureUsageContext, getPrices, setPrices, setPrice, resetPrice, getPriceInfo, getUsagePrice,
+    return { getChatId, listConversations, captureUsageContext, getPrices, setPrices, setPrice, resetPrice, getPriceInfo, getUsagePrice,
         getMessageCostPlacement, setMessageCostPlacement, getMessageCostRecentCount, setMessageCostRecentCount,
         destroy() { context.eventSource?.removeListener?.(context.eventTypes?.CHAT_RENAMED, renamed); } };
 }

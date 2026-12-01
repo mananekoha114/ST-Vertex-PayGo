@@ -116,8 +116,12 @@ export function installRequestTransport({ context, stateProvider, target = globa
         requestOptions.set(data, { background, ...(signal ? { signal } : {}) });
         const usageChatId = metadata && Object.hasOwn(metadata, 'usageChatId')
             ? metadata.usageChatId : fallbackChatId;
+        const usageOrigin = background
+            ? (usageChatId ? 'chat-background' : 'background')
+            : (usageChatId ? 'chat' : 'background');
         requestUsage.set(data, {
             ...(usageChatId ? { usageChatId } : {}),
+            usageOrigin,
             // Price the endpoint the prepare payload will target.
             usagePrice: getUsagePrice(data, state, data.chat_completion_source === VERTEX_SOURCE
                 ? { region: resolveVertexRegion(data, getHostContext()?.chatCompletionSettings) } : {}),

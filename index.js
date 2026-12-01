@@ -177,6 +177,7 @@ export async function init() {
             context,
             serverClient,
             getChatId: costContext.getChatId,
+            listConversations: costContext.listConversations,
             getPrices: costContext.getPrices,
             getPriceInfo: costContext.getPriceInfo,
             setPrice: costContext.setPrice,

@@ -360,3 +360,354 @@ test('opening pricing follows the current connection and removes its settings on
     assert.equal(header.listeners.has('click'), false);
     assert.doesNotThrow(() => ui.destroy());
 });
+
+test('conversation dropdown merges local and catalog conversations and lets an empty current chat view history', async () => {
+    const { document } = fakeDocument();
+    let shown;
+    let closePopup;
+    const readCalls = [];
+    class Popup {
+        constructor(content) { shown = content; }
+        show() { return new Promise(resolve => { closePopup = resolve; }); }
+    }
+    const ui = createCostUi({
+        context: { Popup, POPUP_TYPE: { TEXT: 1 } },
+        documentRef: document,
+        getChatId: () => null,
+        listConversations: () => [
+            { chatId: 'chat-a', ownerType: 'character', ownerId: 'alice.png', ownerName: 'Alice', chatName: 'Tavern Night', isCurrent: false },
+        ],
+        serverClient: {
+            readUsageCatalog: async () => ({
+                ok: true,
+                conversations: [
+                    { chatId: 'chat-a', requestCount: 2, lastCreatedAt: '2026-05-01T10:00:00Z' },
+                    { chatId: 'legacy-orphan-1234567890', requestCount: 5, lastCreatedAt: '2026-05-03T12:00:00Z' },
+                ],
+                credentials: [],
+            }),
+            readUsage: async (arg1, arg2) => {
+                readCalls.push([arg1, arg2]);
+                return {
+                    ok: true,
+                    records: [{
+                        id: 'r-hist',
+                        chatId: arg1,
+                        createdAt: '2026-05-01T10:00:00Z',
+                        source: 'vertexai',
+                        model: 'gemini-2.5-pro',
+                        tier: 'standard',
+                        status: 'complete',
+                        price: { input: 2, cachedInput: 0.2, output: 10 },
+                        usage: { promptTokenCount: 1_000_000, cachedContentTokenCount: 0, candidatesTokenCount: 0 },
+                    }],
+                };
+            },
+        },
+    });
+
+    const opened = ui.open();
+    await new Promise(setImmediate);
+    assert.equal(readCalls.length, 0);
+    assert.ok(text(shown).includes('尚无已采集请求；价格可在扩展设置的 ST-Vertex-PayGo「价格」页配置。'));
+
+    const convSelect = find(shown, node => node.dataset?.role === 'conversation-select');
+    assert.equal(convSelect.children.length, 3);
+    assert.equal(convSelect.children[0].value, '__current__');
+    assert.equal(convSelect.children[1].value, 'legacy-orphan-1234567890');
+    assert.match(convSelect.children[1].textContent, /legacy-o…/u);
+    assert.equal(convSelect.children[2].value, 'chat-a');
+    assert.equal(convSelect.children[2].textContent, 'Alice · Tavern Night');
+
+    convSelect.value = 'chat-a';
+    await convSelect.fire('change');
+    await new Promise(setImmediate);
+    assert.equal(readCalls.length, 1);
+    assert.equal(readCalls[0][0], 'chat-a');
+    assert.ok(text(shown).some(value => value.includes('已估算小计 $2.000000')));
+
+    convSelect.value = '__current__';
+    await convSelect.fire('change');
+    await new Promise(setImmediate);
+    assert.equal(readCalls.length, 1);
+    assert.ok(text(shown).includes('尚无已采集请求；价格可在扩展设置的 ST-Vertex-PayGo「价格」页配置。'));
+
+    closePopup(0);
+    await opened;
+    ui.destroy();
+});
+
+test('time-range filter validates custom dates inline and filters records client-side', async () => {
+    const { document } = fakeDocument();
+    let shown;
+    let closePopup;
+    const readCalls = [];
+    class Popup {
+        constructor(content) { shown = content; }
+        show() { return new Promise(resolve => { closePopup = resolve; }); }
+    }
+    const allRecords = [
+        {
+            id: 'r-apr',
+            chatId: 'chat-1',
+            createdAt: '2026-04-20T12:00:00Z',
+            source: 'vertexai',
+            model: 'm-apr',
+            tier: 'standard',
+            status: 'complete',
+            price: { input: 5, cachedInput: 0, output: 0 },
+            usage: { promptTokenCount: 1_000_000, candidatesTokenCount: 0 },
+        },
+        {
+            id: 'r-may',
+            chatId: 'chat-1',
+            createdAt: '2026-05-03T12:00:00Z',
+            source: 'vertexai',
+            model: 'm-may',
+            tier: 'standard',
+            status: 'complete',
+            price: { input: 2, cachedInput: 0, output: 0 },
+            usage: { promptTokenCount: 1_000_000, candidatesTokenCount: 0 },
+        },
+    ];
+    const ui = createCostUi({
+        context: { Popup, POPUP_TYPE: { TEXT: 1 } },
+        documentRef: document,
+        getChatId: () => 'chat-1',
+        serverClient: {
+            readUsage: async (chatId, opts) => {
+                readCalls.push({ chatId, opts });
+                return { ok: true, records: allRecords };
+            },
+        },
+    });
+
+    const opened = ui.open();
+    await new Promise(setImmediate);
+    assert.equal(readCalls.length, 1);
+    assert.ok(text(shown).some(value => value.includes('已估算小计 $7.000000')));
+
+    const timeSelect = find(shown, node => node.dataset?.role === 'time-preset');
+    const customWrap = find(shown, node => node.className === 'vertex-paygo-cost-custom-dates');
+    const startInput = find(shown, node => node.dataset?.role === 'start-date');
+    const endInput = find(shown, node => node.dataset?.role === 'end-date');
+    const rangeError = find(shown, node => node.className === 'vertex-paygo-cost-range-error');
+
+    assert.equal(customWrap.hidden, true);
+    timeSelect.value = 'custom';
+    await timeSelect.fire('change');
+    await new Promise(setImmediate);
+    assert.equal(customWrap.hidden, false);
+
+    const callsBeforeInvalid = readCalls.length;
+    startInput.value = '2026-05-10';
+    endInput.value = '2026-05-01';
+    await endInput.fire('change');
+    await new Promise(setImmediate);
+    assert.equal(readCalls.length, callsBeforeInvalid);
+    assert.equal(rangeError.hidden, false);
+    assert.match(rangeError.textContent, /Start date cannot be later than end date/u);
+
+    startInput.value = '2026-05-01';
+    endInput.value = '2026-05-05';
+    await endInput.fire('change');
+    await new Promise(setImmediate);
+    assert.equal(rangeError.hidden, true);
+    assert.equal(readCalls.length, callsBeforeInvalid + 1);
+    assert.equal(typeof readCalls.at(-1).opts?.from, 'number');
+    assert.equal(typeof readCalls.at(-1).opts?.to, 'number');
+    const renderedText = text(shown);
+    assert.ok(renderedText.some(value => value.includes('已估算小计 $2.000000')));
+    assert.ok(renderedText.some(value => value.includes('m-may')));
+    assert.ok(!renderedText.some(value => value.includes('m-apr')));
+
+    closePopup(0);
+    await opened;
+    ui.destroy();
+});
+
+test('credential tab renders all credential display formats, zero-usage saved keys, row drill-down, and origins', async () => {
+    const { document } = fakeDocument();
+    let shown;
+    let closePopup;
+    const queries = [];
+    class Popup {
+        constructor(content) { shown = content; }
+        show() { return new Promise(resolve => { closePopup = resolve; }); }
+    }
+    const ledgerRecords = [
+        {
+            id: 'r1', chatId: 'c1', createdAt: '2026-05-01T10:00:00Z', source: 'makersuite', model: 'gemini-2.5-flash',
+            tier: 'standard', status: 'complete', requestOrigin: 'chat',
+            credentialId: 'secret:api_key_makersuite:k1', credentialLabel: 'Studio Key',
+            price: { input: 1, cachedInput: 0.1, output: 2 },
+            usage: { promptTokenCount: 1_000_000, cachedContentTokenCount: 0, candidatesTokenCount: 500_000 },
+        },
+        {
+            id: 'r2', chatId: null, createdAt: '2026-05-01T11:00:00Z', source: 'makersuite', model: 'gemini-2.5-flash',
+            tier: 'standard', status: 'complete', requestOrigin: 'bridge',
+            credentialId: 'secret:api_key_makersuite:k1', credentialLabel: 'Studio Key',
+            price: { input: 1, cachedInput: 0.1, output: 2 },
+            usage: { promptTokenCount: 1_000_000, cachedContentTokenCount: 500_000, candidatesTokenCount: 0 },
+        },
+        {
+            id: 'r3', chatId: 'c1', createdAt: '2026-05-01T12:00:00Z', source: 'vertexai', model: 'gemini-2.5-pro',
+            tier: 'standard', status: 'complete', requestOrigin: 'chat-background',
+            credentialId: 'secret:vertexai_service_account_json:sa1', credentialLabel: 'Prod SA',
+            price: { input: 2, cachedInput: 0, output: 4 },
+            usage: { promptTokenCount: 500_000, candidatesTokenCount: 0, thoughtsTokenCount: 250_000 },
+        },
+        {
+            id: 'r4', chatId: null, createdAt: '2026-05-01T13:00:00Z', source: 'vertexai', model: 'gemini-2.5-pro',
+            tier: 'standard', status: 'complete', requestOrigin: 'background',
+            credentialId: 'secret:api_key_vertexai:deleted-id', credentialLabel: 'Old Express',
+            price: { input: 1, cachedInput: 0, output: 0 },
+            usage: { promptTokenCount: 100_000, candidatesTokenCount: 0 },
+        },
+        {
+            id: 'r5', chatId: 'c1', createdAt: '2026-05-01T14:00:00Z', source: 'makersuite', model: 'gemini-2.5-flash',
+            tier: 'standard', status: 'complete', requestOrigin: 'chat',
+            credentialId: 'legacy:api_key_makersuite',
+            price: { input: 1, cachedInput: 0, output: 0 },
+            usage: { promptTokenCount: 100_000, candidatesTokenCount: 0 },
+        },
+        {
+            id: 'r6', chatId: 'c1', createdAt: '2026-05-01T15:00:00Z', source: 'makersuite', model: 'gemini-2.5-flash',
+            tier: 'standard', status: 'complete', requestOrigin: 'chat',
+            credentialId: 'proxy:https://proxy.example.com/v1', credentialLabel: 'proxy.example.com/v1',
+            price: { input: 1, cachedInput: 0, output: 0 },
+            usage: { promptTokenCount: 100_000, candidatesTokenCount: 0 },
+        },
+        {
+            id: 'r7', chatId: 'c1', createdAt: '2026-05-01T16:00:00Z', source: 'vertexai', model: 'gemini-2.5-flash',
+            tier: 'standard', status: 'complete', requestOrigin: 'chat',
+            credentialId: 'target:agent-1', credentialLabel: 'Agent · Planner',
+            price: { input: 1, cachedInput: 0, output: 0 },
+            usage: { promptTokenCount: 100_000, candidatesTokenCount: 0 },
+        },
+        {
+            id: 'r8', chatId: 'c1', createdAt: '2026-05-01T17:00:00Z', source: 'vertexai', model: 'gemini-2.5-flash',
+            tier: 'standard', status: 'complete',
+            credentialId: null,
+            price: { input: 1, cachedInput: 0, output: 0 },
+            usage: { promptTokenCount: 100_000, candidatesTokenCount: 0 },
+        },
+    ];
+    const ui = createCostUi({
+        context: { Popup, POPUP_TYPE: { TEXT: 1 } },
+        documentRef: document,
+        getChatId: () => 'c1',
+        serverClient: {
+            readSecretCatalog: async () => ({
+                ok: true,
+                legacy: false,
+                entries: [
+                    { credentialId: 'secret:api_key_makersuite:k1', secretKey: 'api_key_makersuite', secretId: 'k1', label: 'Primary Studio', maskedValue: 'AIza...1111', active: true },
+                    { credentialId: 'secret:vertexai_service_account_json:sa1', secretKey: 'vertexai_service_account_json', secretId: 'sa1', label: 'Prod SA', maskedValue: 'JSON_MASK_HIDDEN', active: true },
+                    { credentialId: 'secret:api_key_makersuite:k-unused', secretKey: 'api_key_makersuite', secretId: 'k-unused', label: 'Backup Key', maskedValue: 'AIza...9999', active: false },
+                ],
+            }),
+            readUsage: async query => {
+                queries.push(query);
+                if (typeof query === 'object' && query.scope === 'credential') {
+                    const filtered = query.credentialId
+                        ? ledgerRecords.filter(r => (r.credentialId ?? '__unassigned__') === query.credentialId)
+                        : ledgerRecords;
+                    return { ok: true, records: filtered };
+                }
+                return { ok: true, records: [] };
+            },
+        },
+    });
+
+    const opened = ui.open();
+    await new Promise(setImmediate);
+
+    const credentialTab = find(shown, node => node.dataset?.tab === 'credential');
+    await credentialTab.fire('click');
+    await new Promise(setImmediate);
+
+    assert.deepEqual(queries.at(-1), { scope: 'credential' });
+    const overviewText = text(shown);
+    assert.ok(overviewText.some(value => value.includes('All credentials total')));
+    assert.ok(overviewText.some(value => value.includes('Primary Studio (AIza...1111) · Google AI Studio API key [Active]')));
+    assert.ok(overviewText.some(value => value.includes('Prod SA · Vertex AI Service Account [Active]')));
+    assert.ok(!overviewText.some(value => value.includes('JSON_MASK_HIDDEN')));
+    assert.ok(overviewText.some(value => value.includes('Old Express (Deleted) · Vertex AI Express API key')));
+    assert.ok(overviewText.some(value => value.includes('Google AI Studio API key (Legacy slot)')));
+    assert.ok(overviewText.some(value => value.includes('Reverse proxy · proxy.example.com/v1')));
+    assert.ok(overviewText.some(value => value.includes('Agent · Planner')));
+    assert.ok(overviewText.some(value => value.includes('Unrecorded credential (legacy history)')));
+    assert.ok(overviewText.some(value => value.includes('Backup Key (AIza...9999) · Google AI Studio API key')));
+    assert.ok(overviewText.includes('$0.000000'));
+    assert.ok(overviewText.some(value => value.includes('Main chat 1 / OpenAI bridge 1')));
+
+    const k1Row = find(shown, node => node.dataset?.credentialId === 'secret:api_key_makersuite:k1');
+    assert.ok(k1Row);
+    await k1Row.fire('click');
+    await new Promise(setImmediate);
+
+    assert.deepEqual(queries.at(-1), { scope: 'credential', credentialId: 'secret:api_key_makersuite:k1' });
+    const credSelect = find(shown, node => node.dataset?.role === 'credential-select');
+    assert.equal(credSelect.value, 'secret:api_key_makersuite:k1');
+    const detailText = text(shown);
+    assert.ok(detailText.includes('Origin'));
+    assert.ok(detailText.includes('Main chat'));
+    assert.ok(detailText.includes('OpenAI bridge'));
+
+    const backBtn = find(shown, node => node.className === 'menu_button vertex-paygo-cost-back');
+    assert.ok(backBtn);
+    await backBtn.fire('click');
+    await new Promise(setImmediate);
+    assert.equal(credSelect.value, '__all__');
+    assert.deepEqual(queries.at(-1), { scope: 'credential' });
+
+    closePopup(0);
+    await opened;
+    ui.destroy();
+});
+
+test('credential tab displays localized upgrade notice when server returns CREDENTIAL_USAGE_UNSUPPORTED', async () => {
+    const { document } = fakeDocument();
+    let shown;
+    let closePopup;
+    class Popup {
+        constructor(content) { shown = content; }
+        show() { return new Promise(resolve => { closePopup = resolve; }); }
+    }
+    const ui = createCostUi({
+        context: {
+            Popup,
+            POPUP_TYPE: { TEXT: 1 },
+            translate: (fallback, key) => (
+                key === 'vertex_paygo.costs.credential.upgrade_required'
+                    ? '请更新服务端插件 ST-Vertex-PayGo-Server 并重启 SillyTavern。'
+                    : fallback
+            ),
+        },
+        documentRef: document,
+        getChatId: () => 'chat-1',
+        serverClient: {
+            readUsage: async query => {
+                if (typeof query === 'object' && query.scope === 'credential') {
+                    throw Object.assign(new Error('Unsupported query'), { code: 'CREDENTIAL_USAGE_UNSUPPORTED' });
+                }
+                return { ok: true, records: [] };
+            },
+        },
+    });
+
+    const opened = ui.open();
+    await new Promise(setImmediate);
+    const credentialTab = find(shown, node => node.dataset?.tab === 'credential');
+    await credentialTab.fire('click');
+    await new Promise(setImmediate);
+
+    const summary = find(shown, node => node.className === 'vertex-paygo-cost-summary');
+    assert.match(summary.textContent, /ST-Vertex-PayGo-Server/u);
+    assert.ok(find(shown, node => node.className === 'vertex-paygo-cost-upgrade-notice'));
+
+    closePopup(0);
+    await opened;
+    ui.destroy();
+});

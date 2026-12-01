@@ -538,3 +538,54 @@ test('prepareTicket enforces Full auth and server vertexMultiRegions capability 
     });
     assert.equal(prepared.ticket, 't-multi');
 });
+
+test('public API forwards usageOrigin in prepareTicket, object readUsage queries, and readUsageCatalog', async () => {
+    const preparePayloads = [];
+    const usageCalls = [];
+    const catalogCalls = [];
+    const { api, destroy } = createPublicApi({
+        mode: 'server',
+        captureUsageContext: () => 'chat-ctx-1',
+        serverClient: {
+            async prepare(payload) {
+                preparePayloads.push(payload);
+                return {
+                    ticket: 't-origin',
+                    proxyUrl: 'http://127.0.0.1:43210/proxy/t-origin',
+                    proxySecret: 'secret-token-value',
+                };
+            },
+            async readUsage(...args) {
+                usageCalls.push(args);
+                return { ok: true, records: [], truncated: false };
+            },
+            async readUsageCatalog(options) {
+                catalogCalls.push(options);
+                return { ok: true, conversations: [{ chatId: 'chat-ctx-1', requestCount: 1 }], credentials: [] };
+            },
+        },
+    });
+
+    await api.prepareTicket({ chat_completion_source: VERTEX_SOURCE, model: 'gemini-2.5-pro' });
+    await api.prepareTicket({ chat_completion_source: VERTEX_SOURCE, model: 'gemini-2.5-pro' }, { background: false });
+    await api.prepareTicket({ chat_completion_source: VERTEX_SOURCE, model: 'gemini-2.5-pro' }, { chatId: null, background: true });
+    assert.equal(preparePayloads[0].usageOrigin, 'chat-background');
+    assert.equal(preparePayloads[1].usageOrigin, 'chat');
+    assert.equal(preparePayloads[2].usageOrigin, 'background');
+
+    await api.readUsage({ scope: 'credential', credentialId: 'secret:api_key_makersuite:k1', from: 10, to: 20 });
+    assert.deepEqual(usageCalls, [[{ scope: 'credential', credentialId: 'secret:api_key_makersuite:k1', from: 10, to: 20 }]]);
+
+    const catalog = await api.readUsageCatalog({ from: 10, to: 20 });
+    assert.equal(catalog.ok, true);
+    assert.deepEqual(catalogCalls, [{ from: 10, to: 20 }]);
+
+    destroy();
+    await assert.rejects(api.readUsageCatalog(), { code: 'NOT_READY' });
+
+    const { api: noCatalogApi } = createPublicApi({
+        mode: 'tauri',
+        usageReader: { readUsage: async () => ({ ok: true, records: [], truncated: false }) },
+    });
+    await assert.rejects(noCatalogApi.readUsageCatalog(), { code: 'USAGE_UNAVAILABLE' });
+});

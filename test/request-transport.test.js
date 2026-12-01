@@ -714,3 +714,35 @@ test('outer fetch wrapper matching /api/backends/chat-completions/generate works
     assert.equal(context.chat[0].extra.reasoning, '');
     assert.equal(context.chat[0].extra.reasoning_signature, 'st-vertex-paygo-text:v1:retry-sig');
 });
+
+test('prepare payloads include accurate usageOrigin for chat, chat-background, and background requests', async () => {
+    let activeChat = 'chat-origin-1';
+    const { target, hook, context, prepared } = setup({
+        captureUsageContext: () => activeChat,
+    });
+
+    // 1. Foreground chat with active chat -> 'chat'
+    const chatReq = data();
+    hook(chatReq);
+    await target.fetch(endpoint, { method: 'POST', body: JSON.stringify(chatReq) });
+    assert.equal(prepared[0].usageChatId, 'chat-origin-1');
+    assert.equal(prepared[0].usageOrigin, 'chat');
+
+    // 2. Background service request inside active chat -> 'chat-background'
+    await context.ChatCompletionService.sendRequest(data());
+    assert.equal(prepared[1].usageChatId, 'chat-origin-1');
+    assert.equal(prepared[1].usageOrigin, 'chat-background');
+
+    // 3. Background request with no active chat -> 'background'
+    activeChat = null;
+    await context.ChatCompletionService.sendRequest(data());
+    assert.equal(prepared[2].usageChatId, undefined);
+    assert.equal(prepared[2].usageOrigin, 'background');
+
+    // 4. Foreground request when no active chat exists -> 'background'
+    const unscopedReq = data();
+    hook(unscopedReq);
+    await target.fetch(endpoint, { method: 'POST', body: JSON.stringify(unscopedReq) });
+    assert.equal(prepared[3].usageChatId, undefined);
+    assert.equal(prepared[3].usageOrigin, 'background');
+});

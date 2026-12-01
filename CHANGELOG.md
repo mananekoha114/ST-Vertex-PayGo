@@ -2,6 +2,51 @@
 
 版本号同时适用于前端扩展与配套的 [ST-Vertex-PayGo-Server](https://github.com/mananekoha114/ST-Vertex-PayGo-Server)；SillyTavern / Luker 须将两者更新到同一版本。
 
+## 0.6.2 · 2026-12-02 · 双视图费用账本、Vertex 多地区路由、Gemini 4 思维链兼容与新版 Luker 安装适配
+
+通信协议保持 **v3**。SillyTavern / Luker 推荐将前端扩展与服务端插件同时更新到 `v0.6.2`，然后重启宿主并刷新页面（旧版 v3 服务端仍可握手，但按凭证账本、Vertex `us` / `eu` 多地区路由、预设预填充服务端拦截与新版 Luker 工作区更新需配套 `0.6.2` 服务端）；TauriTavern 仅需更新前端扩展。
+
+### 双视图费用总账本、时间筛选与按 ID 对账
+
+- 魔法棒菜单中的「对话费用估算」升级为**「按对话」**与**「按凭证」**双视图，并共用时间范围筛选栏（支持全部时间、今日、近 7 天、本月与自定义起止日期）。
+- **按对话**：默认显示当前对话统计，新增顶部对话下拉框，无需离开当前聊天即可切换查看任意历史角色 / 群聊对话的累计花费、缓存命中率与最近 200 条请求明细（自动合并本地记录与服务端账本目录）。
+- **按凭证**：按 SillyTavern 多密钥槽位（`secret_id`，涵盖 AI Studio API Key、Vertex Express API Key、Vertex 服务账号 JSON）、旧版槽位、脱敏反向代理端点（仅记录 `origin + pathname`，不保存任何密钥、私钥或代理密码）以及 TauriTavern 模型目标 / 连接配置汇总对比。顶部显示全部凭证合计，对比表展示凭证状态（当前激活 / 已保存 / 已删除；0 请求的已保存密钥也以 `$0.000000` 列出）、Token 构成、缓存命中率与费用；点击凭证行或下拉筛选可下钻最近 200 条明细，并在「来源」列区分 `主对话`、`对话内后台`、`无对话后台` 与 `OpenAI 桥接`。
+- OpenAI 兼容桥接与无对话后台请求计入对应凭证的「按凭证」总账本，不混入单个对话的「按对话」账本。若连接旧版 v3 服务端，切换到「按凭证」时会明确提示更新服务端插件。
+- 单楼回复费用刷新与 Tauri 用量读取支持按 `ids` 精确直查（`GET /usage?chatId=...&ids=...`），减少全量聊天记录扫描开销；TauriTavern 同步补齐 5 级凭证归因、无对话后台表与账本目录索引。
+
+### Vertex AI us / eu 多地区端点与鉴权
+
+- SillyTavern / Luker 配合 `0.6.2` 服务端插件并在 **Full（服务账号 JSON）** 模式下填写 `us` 或 `eu` 时，自动路由到 Google 官方多地区数据驻留端点 `aiplatform.{us|eu}.rep.googleapis.com`（覆盖主聊天、Gemini 4 原生兼容、`window.STVertexPayGo.prepareTicket` 与 OpenAI 兼容桥接），解决了此前拼接 `{us|eu}-aiplatform.googleapis.com` 无法连接的问题。
+- 自动向宿主 `#vertexai_region_suggestions` 候选列表补充 `us` 与 `eu`（支持输入框补全及 `/proxy us` 斜杠命令，扩展销毁时自动清理）；由于非 `global` 端点对 GA 模型按 1.1 倍计费且不支持 Flex / Priority，区域冲突弹窗仍默认建议 `global`。
+- 官方直连下 Express（API Key）模式不支持 `us` / `eu`，面板状态栏与发送前均以 `MULTI_REGION_REQUIRES_FULL_AUTH` 明确拦截（携带 Connection Manager `secret_id` 时由服务端按密钥真实类型判定）；服务端版本过旧未声明 `vertexMultiRegions` 时，发送前提示更新服务端插件。
+- OpenAI 兼容桥接自动将大写 `US` / `EU` 归一化为小写并完善空区域回退；TauriTavern 后台调用继承已保存的 Vertex 区域与连接配置 `api-url` 快照，修复后台请求漏传区域时误报不支持的问题。
+
+### Gemini 4 思维链双模式兼容、底层请求桥与预填充拦截
+
+- **预设自定义思维链双模式兼容**：启用宿主思考自动解析（`auto_parse`）且正文开头匹配自定义思维链标签（无依赖该标签留在正文内的已启用 `AI_OUTPUT` 思维链美化正则）时，清空原生思考摘要交由宿主提取至思考折叠框；正文包含预设自定义思维链标签或命中已启用的思维链美化卡片正则时，保留正文供正则渲染并清除顶部重复的原生思考框；普通对话或仅使用原生思考时完整保留原生思考框内容。
+- **底层 `fetch` 委托桥**：扩展改为 `loading_order: 0` 优先加载，并在初始化入口同步占位最底层 `window.fetch` 委托桥，使第三方扩展或脚本的 `fetch` 拦截器包裹在 PayGo 外层，正常匹配 `/api/backends/chat-completions/generate` 完成请求改写、失败回退重试与响应后处理；外层重试成功后单楼费用照常记录。
+- **模型预填充前置拦截与低推理档抑制**：仅对继续生成请求（`type: 'continue'` 或 `continue_prefill: true`）保留末尾模型消息并追加续写指令；普通请求若以 `assistant` 消息结尾（且提示词后处理不为“单条用户消息”`single`），在发送前及服务端明确拦截并提示 `GEMINI4_PREFILL_UNSUPPORTED`（以 `user` 消息如零宽字符占位结尾正常放行）。推理强度为关闭 / 最低档（`off` / `none` / `min` / `minimal`）时强制 `includeThoughts: false`，避免返回多余原生思考摘要。详见 [GEMINI4.md](GEMINI4.md)。
+
+### 2026 年 12 月模型名单与价格更新
+
+- **Carbon 与 Argon 切换正式价**：2026-11-30 早期促销价到期后，自 2026-12-01 起更新为官方正式价格——Vertex 与 AI Studio Standard 为输入 $4、缓存输入 $0.20、输出 $20 / 1M tokens（Vertex 非 `global` Standard 为 $4.40 / $0.22 / $22），AI Studio Flex 为 $2 / $0.10 / $10，Priority 为 $7.20 / $0.36 / $36。
+- **Gemini 4 Neon 正式开放**：新增 AI Studio 价格（Standard $3 / $0.15 / $15、Flex $1.50 / $0.075 / $7.50、Priority $5.40 / $0.27 / $27），并将 `gemini-4-neon` 加入 AI Studio Flex、Vertex Priority 与 Vertex Standard 可用区域名单（`global`、`us`、`eu`）。
+- **Cyber 与图像模型扩充**：新增 Vertex 价格、层级与区域支持：`gemini-4-neon-cyber-permissive`（Standard / Priority，`global` / `us` / `eu`）、`gemini-4-carbon-cyber-permissive`（Standard / Priority，`global` / `us`）、`gemini-3.8-flash-cyber`（Standard / Flex / Priority，`global` / `us`）；Vertex Priority PayGo 名单新增 `gemini-3.1-flash-lite-image`、`gemini-3-pro-image`、`gemini-nano-banana-2.1` 与 `gemini-3.1-flash-image`。
+- **AI Studio 2.5 系列路由计价同步**：自 2026-12-01 起，AI Studio 将 `gemini-2.5-pro` 自动路由至 `gemini-3.8-flash`（Standard $0.75 / $0.075 / $3.75，有效期暂标至 2026-12-31），将 `gemini-2.5-flash` 自动路由至 `gemini-3.5-flash-lite`（Standard $0.30 / $0.03 / $2.50）；Vertex AI 上的 2.5 系列价格保持不变。
+- 名单与价格已同步到在线数据，已安装的扩展会在 6 小时内自动获取。
+
+### 取消信号透传、公共协作接口与运行时目录解耦
+
+- `/prepare` 请求链路完整透传宿主 `AbortSignal`：用户主动点击停止生成时原样中止，不再弹出误导性错误提示，与内部 30 秒超时严格区分；同时兼容 Luker 的 `makersuite` 自定义 `base_url` 并隔离未打标的内部扩展请求。
+- 全局暴露只读冻结对象 `window.STVertexPayGo`（`apiVersion: 1`）并派发 `st-vertex-paygo:ready` 事件，提供 `getStatus`、`inspectRoute`、`onPrepare`、`prepareTicket`、`attachMessageUsage`、`readUsage` 与 `readUsageCatalog`，便于多轮工具接力等外部扩展安全协作并汇总单楼费用。
+- 配套服务端的运行日志 `st-vertex-paygo.log` 与桥接端口配置 `st-vertex-paygo-bridge.json` 解耦进程工作目录，默认位于 `<宿主 dataRoot>/vertex-paygo`（支持 `ST_VERTEX_PAYGO_LOG_DIR` / `ST_VERTEX_PAYGO_DATA_DIR` 覆盖，自动读取迁移旧根目录配置并在只读环境下安全降级）。
+
+### 新版 Luker 安装器与面板更新适配
+
+- 安装与更新脚本同时识别旧版 `luker` 与新版 `@funnycups/luker`（≥ 2.7.0），解耦程序目录与可写数据目录，支持 **Luker 桌面端**（含 `data-location.json` 自定义数据目录，拦截未初始化目录与未完成迁移）和 **`npm install -g @funnycups/luker` 全局 CLI** 的自动发现及 `--host` / `PAYGO_HOST` 显式指定。
+- 系统未单独安装 Node.js ≥ 20 时，PowerShell / Shell 引导、安装与更新脚本自动回退复用 Luker 桌面端内置 Electron Node 运行时。
+- 配套服务端运行时与面板内更新器同步兼容 `@funnycups/luker` 存储仓设置读取与解耦工作区目录更新。详见 [INSTALL.md](INSTALL.md)。
+
 ## 0.6.1 · 2026-11-18 · Carbon / Hydrogen / Neon、地区计价、Vertex 反向代理与认证诊断
 
 包含下方 0.6.1-pre1 的全部修复。SillyTavern / Luker 须将前端扩展与服务端插件同时更新到 `v0.6.1`，然后重启宿主并刷新页面；TauriTavern 仅需更新前端扩展。

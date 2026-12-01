@@ -5,7 +5,7 @@
 
 安装本扩展后，程序会自动识别你当前运行的客户端环境，并直接复用已有的 Google 认证配置。无需手写复杂的 API 请求头，直接在界面勾选即可享受弹性低价（Flex）或高优先级（Priority）！
 
-当前版本 **v0.6.0** · [更新日志](CHANGELOG.md) · [安装与更新脚本](INSTALL.md) · [Gemini 4 兼容说明](GEMINI4.md)
+当前版本 **v0.6.2** · [更新日志](CHANGELOG.md) · [安装与更新脚本](INSTALL.md) · [Gemini 4 兼容说明](GEMINI4.md)
 
 ---
 
@@ -16,8 +16,8 @@
   - Google AI Studio：支持 Standard / Flex 弹性推理。
   - 反向代理：Vertex AI 与 AI Studio 均可使用宿主 API 设置中填写的反向代理，插件转发的请求与宿主原生请求一致。
 - **一键同步 Global 区域**：选择 Vertex Flex / Priority 时，Google 官方要求必须使用 `global` 区域，扩展会弹窗协助你一键切换（AI Studio 无需设置区域）。
-- **🌍 地区计价与地区检查**：Vertex 按请求实际使用的区域估算费用；所选区域不提供当前模型时，弹窗建议切换到 `global`，坚持保留则在发送前拦截。
-- **💰 实时对话费用估算**：点击输入框左侧的“魔法棒 🪄”菜单，即可查看当前对话的 Token 用量、缓存命中率以及消费金额小计。
+- **🌍 地区计价与地区检查**：Vertex 按请求实际使用的区域估算费用，配合新版后端自动支持 `us` / `eu` 多地区数据驻留端点；所选区域不提供当前模型时，弹窗建议切换到 `global`，坚持保留则在发送前拦截。
+- **💰 双视图费用总账本**：点击输入框左侧的“魔法棒 🪄”菜单，既可「按对话」切换查看任意历史对话的独立用量，也可「按凭证」对比各 API Key、服务账号、反向代理与 Tauri 目标的花销，并支持时间范围筛选。
 - **🏷️ 单条回复费用**：默认在角色头像下方显示这一版回复的估算花费（如 `≈ $0.02331`），也可切换到消息底部、消息顶部或隐藏。点击金额还能弹出**详细用量卡片**，查看输入、输出、思维链（Reasoning）Token、耗时与生成速率。
 - **🔄 动态模型与价格同步**：启动及运行中每 6 小时自动同步最新支持的模型名单与官方计费价格，断网时自动启用本地离线快照，也支持手动自定义单价。
 - **🔌 Google OpenAI 兼容桥接**：为数据库、摘要等插件提供本机 OpenAI Chat Completions 接口，复用宿主中的 Google 凭据（仅 SillyTavern / Luker）。
@@ -30,25 +30,25 @@
 
 ## 📦 版本与安装要求
 
-当前前端版本为 **v0.6.0**。SillyTavern / Luker 的前端扩展与后端插件可以**各自独立更新**，版本号不必相同，但两者的通信协议版本必须一致（更新器会自动检查）；更新后重启宿主并刷新页面。旧后端缺少某项能力时，界面会隐藏对应入口或提示升级。
+当前前端版本为 **v0.6.2**（通信协议 **v3**）。SillyTavern / Luker 的前端扩展与后端插件可以**各自独立更新**，版本号不必相同，但两者的通信协议版本必须一致（更新器会自动检查）；更新后重启宿主并刷新页面。旧后端缺少某项能力时，界面会隐藏对应入口或提示升级。
 
 | 客户端程序 | 版本及运行环境 | 需要安装哪些组件？ | 底层请求通道 |
 | :--- | :--- | :--- | :--- |
-| **SillyTavern** | ≥ 1.16.0（已测试 1.16 / 1.17 / 1.18）；Node.js ≥ 20 | **本前端扩展** + **后端插件 ≥ 0.6.0** | 后端回环代理 |
-| **Luker** | ≥ 2.7.0（release 分支）；Node.js ≥ 20 | **本前端扩展** + **后端插件 ≥ 0.6.0** | 后端回环代理 |
+| **SillyTavern** | ≥ 1.16.0（已测试 1.16 / 1.17 / 1.18）；Node.js ≥ 20 | **本前端扩展** + **后端插件 ≥ 0.6.1**（推荐 **0.6.2**） | 后端回环代理 |
+| **Luker** | ≥ 2.7.0（源码、桌面端或 `@funnycups/luker` 全局 CLI）；Node.js ≥ 20（桌面端内置运行时） | **本前端扩展** + **后端插件 ≥ 0.6.1**（新版 Luker / 桌面端需 **0.6.2**） | 后端回环代理 |
 | **TauriTavern** | ≥ 2.3.0（需支持第三方扩展及附加参数） | **仅需安装本前端扩展！**（无需后端） | Tauri 原生通道 |
 
 > 💡 **请先配置好账号**：请确保已在酒馆中配好 Vertex AI（快速模式 Key 或服务账号 json 均可）或已绑卡的 Google AI Studio 付费账号。
 
 安装方式任选其一：
 
-- **一条命令自动安装（推荐，SillyTavern / Luker，含 Termux）**：已配置好宿主环境的用户可使用 [在线安装或本地安装脚本](INSTALL.md)，支持 PowerShell `irm | iex` 和 Termux / Linux / macOS `curl | sh`，一次安装前端与后端，并备份、更新配置。脚本不适用于 TauriTavern。
+- **一条命令自动安装（推荐，SillyTavern / Luker，含桌面端、全局 CLI 与 Termux）**：已配置好宿主环境的用户可使用 [在线安装或本地安装脚本](INSTALL.md)，支持 PowerShell `irm | iex` 和 Termux / Linux / macOS `curl | sh`，一次安装前端与后端，并备份、更新配置。脚本不适用于 TauriTavern。
 - **手动安装**：按下面两步操作。
 
 ### 第一步：安装后端插件（⚠️ 仅 SillyTavern / Luker 需要；TauriTavern 请跳过此步）
 
 1. 彻底关闭 SillyTavern 或 Luker。
-2. 下载并解压 [`ST-Vertex-PayGo-Server`](https://github.com/mananekoha114/ST-Vertex-PayGo-Server) 后端仓库，放入酒馆根目录的 `plugins` 文件夹下：
+2. 下载并解压 [`ST-Vertex-PayGo-Server`](https://github.com/mananekoha114/ST-Vertex-PayGo-Server) 后端仓库，放入酒馆根目录（Luker 桌面端与全局 CLI 为对应的 Luker 数据目录，详见 [INSTALL.md](INSTALL.md#安装行为)）的 `plugins` 文件夹下：
    ```text
    <酒馆根目录>/plugins/ST-Vertex-PayGo-Server/
    ```
@@ -109,10 +109,10 @@
 
 在 **扩展设置 → ST-Vertex-PayGo → 常规** 中开启「显示 PayGo 计价模式悬浮球」（默认关闭），即可在聊天界面点击悬浮球，快速选择当前连接的 Standard / Flex / Priority。悬浮球以颜色和文字显示当前模式（灰 Standard / 绿 Flex / 琥珀 Priority），可拖动，松手后贴靠最近的左右边缘并记住位置。菜单显示当前模型，每个模式附有简短说明；不支持的模式会禁用并直接写出原因（触屏同样可见），AI Studio 隐藏 Priority，其他服务商不显示悬浮球。切换沿用原有模型校验与区域确认，保留 PayGo-only 状态。TauriTavern 的悬浮球始终控制当前连接，不受设置页中选中的 Agent 目标影响。
 
-**Vertex 地区检查**：Google 的各个模型只在部分区域提供 Standard PayGo，例如 Gemini 4 Hydrogen / Carbon / Argon 与 Gemini 3.5–3.8 Flash 只在 `global`、`us`、`eu` 提供。地区名单来自官方模型卡片，随模型名单每 6 小时同步一次。
+**Vertex 地区检查**：Google 的各个模型只在部分区域提供 Standard PayGo，例如 Gemini 4 Neon / Hydrogen / Carbon / Argon 与 Gemini 3.5–3.8 Flash 只在 `global`、`us`、`eu` 提供（部分 Cyber 模型在 `global`、`us` 提供）。地区名单来自官方模型卡片，随模型名单每 6 小时同步一次。
 - 修改区域、切换模型，或启动时检查已保存的设置，如果所选区域不提供当前模型，扩展会弹窗列出支持的区域，并建议切换到 `global`。
 - 选择“保留”后，本次会话不再为同一模型和区域重复提示，但生成请求会在发送前被拦截，并提示支持的区域。如果当前是 Flex / Priority，保留区域会同时改回 Standard，因为这两个层级只能使用 `global`。
-- 名单中没有的模型（如尚未发布模型卡片的 Gemini 4 Neon、Gemini 2.5 系列）不做检查，交由 Google 判断。AI Studio 不涉及区域。
+- 名单中没有的模型（如 Gemini 2.5 系列及未来尚未收录的新模型）不做检查，交由 Google 判断。AI Studio 不涉及区域。
 - TauriTavern 的区域由宿主界面设置，扩展监听不到修改，因此没有切换弹窗，只在发送前拦截。
 - 📌 **关于 `us` / `eu` 多地区**：Google 的 `us` / `eu` 多地区数据驻留端点使用专用域名 `aiplatform.us.rep.googleapis.com` / `aiplatform.eu.rep.googleapis.com`。SillyTavern / Luker 配合新版配套服务端插件并在 **Full（服务账号 JSON）** 认证模式下填写 `us` 或 `eu` 时，插件会自动路由到该 REP 端点（涵盖主聊天、Gemini 4 原生兼容、`window.STVertexPayGo.prepareTicket` 与 OpenAI 桥接），并向宿主 Region 候选列表自动补充 `us` / `eu`（支持输入框补全及 `/proxy us` 斜杠命令，卸载时自动清理）。官方直连下 Express（API Key）模式不支持 `us` / `eu`（携带 Connection Manager `secret_id` 的连接会由服务端按密钥真实类型识别）；若服务端版本过旧未声明多地区能力，发送前会明确提示更新服务端插件。由于非 `global` 端点对 GA 模型按 1.1 倍计费且不支持 Flex / Priority，区域冲突弹窗仍默认建议 `global`。TauriTavern 及酒馆非聊天原生功能（向量、TTS 等）由宿主自身拼接端点，仍受宿主实现限制。
 
@@ -234,7 +234,7 @@ AI 回复默认在角色头像下方显示这一版回复的估算花费（例�
 ### 地址、端口与状态保存
 
 - **地址**：默认固定为 `http://127.0.0.1:18443/openai/v1`，只监听运行 ST / Luker 后端的本机回环地址。本机命令行、SDK 和其他服务均可携带桥接 key 调用，不限于 ST / Luker 插件。默认不开放浏览器跨域调用；其他电脑和公网不能直接连接。ST 部署于远程服务器时，`127.0.0.1` 指服务器，不是手机或浏览器所在设备。
-- **端口**：后端首次启动会在 ST / Luker 根目录创建 `st-vertex-paygo-bridge.json`，默认内容为 `{"port":18443}`。需要改端口时修改该文件并重启，允许 1024–65535；多实例请使用不同端口。端口占用或配置错误会阻止桥接启用，不自动换端口，也不影响主聊天 PayGo 传输。
+- **端口**：后端首次启动按 `ST_VERTEX_PAYGO_DATA_DIR` → `<宿主 dataRoot>/vertex-paygo` → 宿主根目录 的优先级读写 `st-vertex-paygo-bridge.json`（兼容自动读取并迁移旧根目录配置；只读目录下自动回退使用内存默认端口），默认内容为 `{"port":18443}`。需要改端口时修改该文件并重启，允许 1024–65535；多实例请使用不同端口。端口占用或配置错误会阻止桥接启用，不自动换端口，也不影响主聊天 PayGo 传输。
 - **自动恢复**：启用或关闭后，宿主会按用户保存当前开关、固定连接、协议与服务层级、Debug 设置和桥接 API key。**已启用的桥接会在 ST / Luker 下次启动时自动恢复，无需先打开网页；API key 与固定地址保持不变。** 关闭状态也会保存。刷新网页可读取当前后端状态。新安装或没有保存记录时默认关闭。
 - **保存位置**：`<用户数据目录>/vertex-paygo/openai-bridge-state.json`，按 `0600` 模式创建；包含桥接 API key，不保存 Google 私钥或访问令牌。
 - **凭据**：Google 凭据仍由宿主管理。凭据缺失、本地校验失败，或旧版宿主的绑定凭据已变更时，自动恢复会保持关闭，不会改用当前主聊天连接；可修复凭据后手动启用，或点击“关闭桥接”取消后续恢复。宿主不能提供活动凭据 ID 时，桥接绑定凭据快照，检测到活动凭据改变或删除后会停止请求，需手动更新连接。启动时不向 Google 验证远端授权，实际调用仍可能被拒绝。
@@ -279,7 +279,7 @@ console.log(models);
 
 ## 🧩 Gemini 4 原生兼容
 
-适用于 SillyTavern / Luker 的 Google AI Studio 和 Vertex AI 原生来源，识别 `gemini-4-neon`、`gemini-4-hydrogen`、`gemini-4-carbon`、`gemini-4-argon` 与 `gemini-4-argon-cyber-permissive`。Argon 需前后端均为 0.6.0 及以上，Carbon、Hydrogen 与 Neon 需两者均为 0.6.1 及以上。Neon 尚未正式上线，已提前接入。兼容层处理思考档位映射、媒体计入预算、工具调用签名、长输出续传与费用汇总；不会向模型下拉菜单添加 Gemini 4 选项。完整行为与限制见 [GEMINI4.md](GEMINI4.md)。
+适用于 SillyTavern / Luker 的 Google AI Studio 和 Vertex AI 原生来源，识别 `gemini-4-neon`、`gemini-4-hydrogen`、`gemini-4-carbon`、`gemini-4-argon` 与 `gemini-4-argon-cyber-permissive`。Argon 需前后端均为 0.6.0 及以上，Carbon、Hydrogen 与 Neon 需两者均为 0.6.1 及以上，预设自定义思维链双模式兼容与模型预填充前置拦截需两者均为 0.6.2 及以上。兼容层处理思考档位映射、自定义思维链去重、媒体计入预算、工具调用签名、长输出续传与费用汇总；不会向模型下拉菜单添加 Gemini 4 选项。完整行为与限制见 [GEMINI4.md](GEMINI4.md)。
 
 ---
 
@@ -296,7 +296,7 @@ console.log(models);
 
 ## 🛠️ 诊断与日志（SillyTavern / Luker 管理员）
 
-前端与后端插件会自动过滤并记录运行状态，保存在酒馆根目录下的 `st-vertex-paygo.log`：
+前端与后端插件会自动过滤并记录运行状态，默认保存在 `<宿主 dataRoot>/vertex-paygo/st-vertex-paygo.log`（支持通过 `ST_VERTEX_PAYGO_LOG_DIR` / `ST_VERTEX_PAYGO_DATA_DIR` 覆盖，只读环境下回退或自动降级，不阻断启动）：
 
 - **查看与导出**：管理员可在 **扩展程序 → ST-Vertex-PayGo →「常规」→ 日志与维护** 中点击 **“查看日志”** 或 **“保存日志”**。
 - **严格保护隐私**：日志最大容量限制为 5MB，**绝不记录**任何 API Key、服务账号内容、提示词（Prompt）、回复正文或敏感凭据。
@@ -361,7 +361,7 @@ node --test
 - `inspectRoute(generateData)`：只读分析请求路由与原始 `reverse_proxy` / `base_url`（安全解包失败沉洞，绝不暴露任何密钥或凭据）；
 - `onPrepare(listener)`：订阅脱敏后的准备完成事件（仅广播 `usageId`、模型、层级与路由标记，绝不泄露 `proxySecret` / `proxyUrl` / `ticket`）；
 - `prepareTicket(generateData, { signal, state, chatId, background })`：Server 模式专用的受控单次票据申请入口，支持 `AbortSignal` 取消透传；
-- `attachMessageUsage({ chatId, messageIndex, swipeId, requests })` 与 `readUsage(chatId, { ids, signal })`：供多轮工具接力将多个 `usageId` 归集到同一助手回复费用徽章并按 ID 精确对账。
+- `attachMessageUsage({ chatId, messageIndex, swipeId, requests })`、`readUsage(chatIdOrQuery, options)`（支持按 `ids` 精确直查及 `scope: 'chat' | 'credential'`、`credentialId`、`from` / `to` 筛选）与 `readUsageCatalog({ signal })`：供多轮工具接力或统计工具读取账本目录、将多个 `usageId` 归集到同一助手回复费用徽章并按 ID 精确对账。
 
 完整的服务端协议契约（`protocolVersion: 3`、Vertex `us`/`eu` 多地区 REP 路由与 `vertexMultiRegions` 能力声明）、运行时目录环境变量（`ST_VERTEX_PAYGO_DATA_DIR` / `ST_VERTEX_PAYGO_LOG_DIR` / `dataRoot/vertex-paygo`）、Native Gemini 4 签名信封（`st-vertex-paygo-tool:v1:`、`st-vertex-paygo-text:v1:`）与流式错误边界说明，请参阅配套后端仓库的 [`docs/protocol-and-extensions.md`](https://github.com/mananekoha114/ST-Vertex-PayGo-Server/blob/main/docs/protocol-and-extensions.md)。
 

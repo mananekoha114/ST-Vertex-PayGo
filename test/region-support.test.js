@@ -43,8 +43,13 @@ test('listed models are checked per region while unlisted and AI Studio models a
     for (const region of ['global', 'us', 'eu']) assert.equal(getRegionSupport('gemini-4-hydrogen', region).level, 'known');
     // An empty region is the host's us-central1 default.
     assert.equal(getRegionSupport('gemini-4-carbon', '').region, 'us-central1');
+    assert.equal(getRegionSupport('gemini-4-neon', 'us-central1').level, 'unsupported');
+    assert.equal(getRegionSupport('gemini-4-carbon-cyber-permissive', 'us').level, 'known');
+    assert.equal(getRegionSupport('gemini-4-carbon-cyber-permissive', 'eu').level, 'unsupported');
+    assert.equal(getRegionSupport('gemini-3.8-flash-cyber', 'us').level, 'known');
+    assert.equal(getRegionSupport('gemini-3.8-flash-cyber', 'eu').level, 'unsupported');
     assert.equal(getRegionSupport('gemini-2.5-pro', 'europe-west4').level, 'unverified');
-    assert.equal(getRegionSupport('gemini-4-neon', 'us-central1').level, 'unverified');
+    assert.equal(getRegionSupport('gemini-3.1-pro-preview', 'us-central1').level, 'unverified');
     assert.equal(getRegionSupport('gemini-4-hydrogen', 'us-central1', 'makersuite').allowed, true);
 });
 

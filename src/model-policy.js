@@ -14,9 +14,10 @@ import { BUNDLED_PRICING } from './bundled-pricing.js';
 export const BUNDLED_MODEL_POLICY = Object.freeze({
     schemaVersion: 1,
     pricing: BUNDLED_PRICING,
-    updatedAt: '2026-11-18',
+    updatedAt: '2026-12-01',
     tiers: Object.freeze({
         flex: Object.freeze([
+            'gemini-3.8-flash-cyber',
             'gemini-3.8-flash',
             'gemini-3.7-flash',
             'gemini-3.6-flash',
@@ -30,14 +31,22 @@ export const BUNDLED_MODEL_POLICY = Object.freeze({
             'gemini-3-flash-preview',
         ]),
         priority: Object.freeze([
+            'gemini-4-neon',
+            'gemini-4-neon-cyber-permissive',
             'gemini-4-hydrogen',
             'gemini-4-carbon',
+            'gemini-4-carbon-cyber-permissive',
             'gemini-4-argon',
             'gemini-4-argon-cyber-permissive',
+            'gemini-3.8-flash-cyber',
             'gemini-3.8-flash',
             'gemini-3.7-flash',
             'gemini-3.6-flash',
             'gemini-3.5-flash-lite',
+            'gemini-3.1-flash-lite-image',
+            'gemini-3-pro-image',
+            'gemini-nano-banana-2.1',
+            'gemini-3.1-flash-image',
             'gemini-3.5-flash',
             'gemini-3.1-flash-lite',
             'gemini-3.1-pro-preview',
@@ -50,16 +59,21 @@ export const BUNDLED_MODEL_POLICY = Object.freeze({
     // Keep retired entries here as tombstones even after removing them from
     // both tier arrays, so they do not become "unknown" and fail open again.
     knownModels: Object.freeze([
+        'gemini-4-neon',
+        'gemini-4-neon-cyber-permissive',
         'gemini-4-hydrogen',
         'gemini-4-carbon',
+        'gemini-4-carbon-cyber-permissive',
         'gemini-4-argon',
         'gemini-4-argon-cyber-permissive',
+        'gemini-3.8-flash-cyber',
         'gemini-3.8-flash',
         'gemini-3.7-flash',
         'gemini-3.6-flash',
         'gemini-3.5-flash-lite',
         'gemini-3.1-flash-lite-image',
         'gemini-3-pro-image',
+        'gemini-nano-banana-2.1',
         'gemini-3.1-flash-image',
         'gemini-3.5-flash',
         'gemini-3.1-flash-lite',
@@ -72,13 +86,17 @@ export const BUNDLED_MODEL_POLICY = Object.freeze({
     // Vertex Standard PayGo locations from each model card. Models without a
     // list are not checked; Google performs the final validation for them.
     regions: Object.freeze({
-        updatedAt: '2026-11-18',
+        updatedAt: '2026-12-01',
         sourceUrl: 'https://docs.cloud.google.com/gemini-enterprise-agent-platform/resources/locations',
         standard: Object.freeze({
+            'gemini-4-neon': Object.freeze(['global', 'us', 'eu']),
+            'gemini-4-neon-cyber-permissive': Object.freeze(['global', 'us', 'eu']),
             'gemini-4-hydrogen': Object.freeze(['global', 'us', 'eu']),
             'gemini-4-carbon': Object.freeze(['global', 'us', 'eu']),
+            'gemini-4-carbon-cyber-permissive': Object.freeze(['global', 'us']),
             'gemini-4-argon': Object.freeze(['global', 'us', 'eu']),
             'gemini-4-argon-cyber-permissive': Object.freeze(['global', 'us', 'eu']),
+            'gemini-3.8-flash-cyber': Object.freeze(['global', 'us']),
             'gemini-3.8-flash': Object.freeze(['global', 'us', 'eu']),
             'gemini-3.7-flash': Object.freeze(['global', 'us', 'eu']),
             'gemini-3.6-flash': Object.freeze(['global', 'us', 'eu']),
@@ -87,9 +105,10 @@ export const BUNDLED_MODEL_POLICY = Object.freeze({
         }),
     }),
     aiStudio: Object.freeze({
-        updatedAt: '2026-11-13',
+        updatedAt: '2026-12-01',
         tiers: Object.freeze({
             flex: Object.freeze([
+                'gemini-4-neon',
                 'gemini-4-hydrogen',
                 'gemini-4-carbon',
                 'gemini-4-argon',
@@ -107,6 +126,7 @@ export const BUNDLED_MODEL_POLICY = Object.freeze({
             ]),
         }),
         knownModels: Object.freeze([
+            'gemini-4-neon',
             'gemini-4-hydrogen',
             'gemini-4-carbon',
             'gemini-4-argon',
@@ -116,6 +136,7 @@ export const BUNDLED_MODEL_POLICY = Object.freeze({
             'gemini-3.5-flash-lite',
             'gemini-3.1-flash-lite-image',
             'gemini-3-pro-image',
+            'gemini-nano-banana-2.1',
             'gemini-3.1-flash-image',
             'gemini-3.5-flash',
             'gemini-3.1-flash-lite',

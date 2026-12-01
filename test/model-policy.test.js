@@ -35,10 +35,12 @@ test('recognizes models listed for each tier', () => {
     assert.equal(getTierSupport('gemini-3.7-flash', TIER.PRIORITY).level, 'known');
 });
 
-test('keeps tier-specific support boundaries for Flex-only image models', () => {
-    const priority = getTierSupport('gemini-3-pro-image', TIER.PRIORITY);
-    assert.equal(priority.allowed, false);
-    assert.equal(priority.level, 'unsupported');
+test('keeps tier-specific support boundaries for Priority-only image models', () => {
+    assert.equal(getTierSupport('gemini-3-pro-image', TIER.PRIORITY).level, 'known');
+    const flex = getTierSupport('gemini-nano-banana-2.1', TIER.FLEX);
+    assert.equal(flex.allowed, false);
+    assert.equal(flex.level, 'unsupported');
+    assert.equal(getTierSupport('gemini-nano-banana-2.1', TIER.PRIORITY).level, 'known');
 });
 
 test('disables a model known only for the other tier', () => {

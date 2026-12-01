@@ -74,9 +74,9 @@ test('known tier/model mismatch is rejected while unknown Gemini is allowed', ()
 });
 
 test('model changes identify PayGo incompatibilities', () => {
-    const state = { version: 1, tier: TIER.PRIORITY, paygoOnly: false };
+    const state = { version: 1, tier: TIER.FLEX, paygoOnly: false };
     assert.equal(resolveModelChange({ state, model: 'gemma-3-27b-it' }).code, 'PAYGO_REQUIRES_GEMINI');
-    assert.equal(resolveModelChange({ state, model: 'gemini-3-pro-image' }).code, 'MODEL_UNSUPPORTED');
+    assert.equal(resolveModelChange({ state, model: 'gemini-nano-banana-2.1' }).code, 'MODEL_UNSUPPORTED');
     assert.equal(resolveModelChange({ state, model: 'gemini-3.1-pro-preview' }).type, 'apply');
 });
 

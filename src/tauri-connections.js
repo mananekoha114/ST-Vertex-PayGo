@@ -6,7 +6,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-import { AI_STUDIO_SOURCE, DEFAULT_STATE, TIER, VERTEX_SOURCE } from './constants.js';
+import { AI_STUDIO_SOURCE, DEFAULT_STATE, TIER, VERTEX_SOURCE, isVertexTierRegionAllowed } from './constants.js';
 import { getTierSupport } from './model-policy.js';
 import { applyTauriParameters, readTauriState } from './tauri-parameters.js';
 import { normalizeState, validatePluginState } from './state-machine.js';
@@ -165,10 +165,11 @@ export function createTauriConnections({
         }
 
         const needsGlobal = source === VERTEX_SOURCE
-            && (state.tier === TIER.FLEX || state.tier === TIER.PRIORITY)
-            && String(target['api-url'] || '').trim().toLowerCase() !== 'global';
+            && !isVertexTierRegionAllowed(state.tier, String(target['api-url'] || '').trim().toLowerCase());
         if (needsGlobal && !syncGlobal) {
-            throw new Error(`${state.tier} requires the Vertex AI global region; retry with syncGlobal enabled`);
+            throw new Error(state.tier === TIER.PRIORITY
+                ? `${state.tier} requires the Vertex AI global, us, or eu region; retry with syncGlobal enabled`
+                : `${state.tier} requires the Vertex AI global region; retry with syncGlobal enabled`);
         }
         if (needsGlobal) target['api-url'] = 'global';
 

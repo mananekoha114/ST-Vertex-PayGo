@@ -58,9 +58,27 @@ export function isVertexMultiRegion(region) {
     return VERTEX_MULTI_REGIONS.includes(String(region ?? '').trim().toLowerCase());
 }
 
+export function isVertexPriorityRegion(region) {
+    const normalized = String(region ?? '').trim().toLowerCase();
+    return normalized === 'global' || VERTEX_MULTI_REGIONS.includes(normalized);
+}
+
+export function isVertexTierRegionAllowed(tier, region) {
+    const normalizedTier = String(tier ?? '').trim().toLowerCase();
+    const normalizedRegion = String(region ?? '').trim().toLowerCase();
+    if (normalizedTier === 'flex') return normalizedRegion === 'global';
+    if (normalizedTier === 'priority') return isVertexPriorityRegion(normalizedRegion);
+    return true;
+}
+
 export function serverSupportsVertexMultiRegion(prepared, region) {
     const normalized = String(region ?? '').trim().toLowerCase();
     return Array.isArray(prepared?.vertexMultiRegions) && prepared.vertexMultiRegions.includes(normalized);
+}
+
+export function serverSupportsVertexPriorityMultiRegion(prepared, region) {
+    const normalized = String(region ?? '').trim().toLowerCase();
+    return Array.isArray(prepared?.vertexPriorityMultiRegions) && prepared.vertexPriorityMultiRegions.includes(normalized);
 }
 
 export function serverSupportsCacheControl(prepared) {

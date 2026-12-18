@@ -6,7 +6,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-import { PROTOCOL_VERSION, REQUIRED_TRANSPORT } from './constants.js';
+import { PROTOCOL_VERSION, REQUIRED_TRANSPORT, TIER } from './constants.js';
 import { MODEL_POLICY_SNAPSHOT } from './model-policy.js';
 
 export const MESSAGES = Object.freeze({
@@ -310,6 +310,7 @@ export const MESSAGES = Object.freeze({
     'vertex_paygo.status.native_standard': 'Standard uses the Server Plugin to collect token usage; PayGo-only is not forced.',
     'vertex_paygo.status.standard_paygo_only': 'Standard PayGo-only routing will bypass Provisioned Throughput.',
     'vertex_paygo.status.tier_global': '{tier} PayGo will use the global endpoint.',
+    'vertex_paygo.status.tier_region': '{tier} PayGo will use the {region} endpoint.',
     'vertex_paygo.error.persist': 'Could not persist the PayGo setting: {error}',
     'vertex_paygo.error.controls_missing': 'SillyTavern Vertex AI controls were not found.',
     'vertex_paygo.error.controls_timeout': 'Timed out waiting for SillyTavern Vertex AI controls.',
@@ -323,18 +324,22 @@ export const MESSAGES = Object.freeze({
     'vertex_paygo.policy.unverified': 'This Gemini model is not in the {date} snapshot; Google will perform the final validation.',
     'vertex_paygo.validation.non_gemini': 'PayGo routing was requested for a non-Gemini model.',
     'vertex_paygo.validation.global_required': '{tier} PayGo requires the global Vertex AI endpoint.',
+    'vertex_paygo.validation.priority_region_required': '{tier} PayGo requires the global, us, or eu Vertex AI endpoint.',
     'vertex_paygo.popup.tier_region.title': '{tier} PayGo requires global',
+    'vertex_paygo.popup.tier_region.priority_title': '{tier} PayGo requires global, us, or eu',
     'vertex_paygo.popup.tier_region.body': 'The current Vertex AI region is “{region}”. Choose whether to switch both the service tier and region, or keep the current region with Standard.',
     'vertex_paygo.popup.tier_region.accept': 'Use {tier} and global',
     'vertex_paygo.popup.tier_region.decline': 'Keep region and Standard',
     'vertex_paygo.popup.region.title': 'Regional endpoints use Standard',
     'vertex_paygo.popup.region.body': '{tier} PayGo currently requires global. Keep the new region with Standard, or keep global with the current tier.',
+    'vertex_paygo.popup.region.priority_body': '{tier} PayGo requires global, us, or eu. Keep the new region with Standard, or keep global with the current tier.',
     'vertex_paygo.popup.region.accept': 'Use new region and Standard',
     'vertex_paygo.popup.region.decline': 'Keep global and {tier}',
     'vertex_paygo.validation.region_unsupported': '{model} is not available in the Vertex AI region “{region}”. Supported regions: {regions}.',
     'vertex_paygo.popup.region_support.title': '{model} is not available in “{region}”',
     'vertex_paygo.popup.region_support.body': 'Vertex AI Standard PayGo serves {model} only in: {regions}. Switch to {suggested}, or keep “{region}”; requests are then blocked before sending.',
     'vertex_paygo.popup.region_support.tier_note': 'Keeping this region also switches {tier} to Standard, because {tier} requires global.',
+    'vertex_paygo.popup.region_support.priority_tier_note': 'Keeping this region also switches {tier} to Standard, because {tier} requires global, us, or eu.',
     'vertex_paygo.popup.region_support.accept': 'Switch to {suggested}',
     'vertex_paygo.popup.region_support.decline': 'Keep {region}',
     'vertex_paygo.popup.model.reason_gemini': 'PayGo routing is restricted to Gemini models.',
@@ -457,7 +462,9 @@ export function localizeValidation(localize, validation, state = undefined) {
         case 'MODEL_UNSUPPORTED':
             return localizeSupport(localize, validation.support, state?.tier);
         case 'TIER_REQUIRES_GLOBAL':
-            return localize('vertex_paygo.validation.global_required', {
+            return localize(state?.tier === TIER.PRIORITY
+                ? 'vertex_paygo.validation.priority_region_required'
+                : 'vertex_paygo.validation.global_required', {
                 tier: getTierLabel(localize, state?.tier),
             });
         case 'MODEL_REGION_UNSUPPORTED':

@@ -136,12 +136,54 @@ export function createCostContext({ getContext, idFactory = createConversationId
         return config.conversations[key];
     }
 
-    function buildRegionalPrice(entry) {
-        if (!entry?.regional) return null;
+    function roundUsd(value) {
+        return Math.round(value * 1_000_000) / 1_000_000;
+    }
+
+    function indexStandardVertexEntries(entries) {
+        const byModel = new Map();
+        for (const entry of entries) {
+            if (entry?.source === 'vertexai' && entry?.tier === 'standard') {
+                byModel.set(entry.model, entry);
+            }
+        }
+        return byModel;
+    }
+
+    function buildRegionalPrice(entry, standardEntriesByModel = null) {
+        if (entry?.regional) {
+            return normalizePrice({
+                ...entry.regional,
+                ...(entry.regionalCacheWriteInput !== undefined ? {
+                    cacheWriteInput: entry.regionalCacheWriteInput,
+                    ...(entry.cacheWriteEffectiveFrom ? { cacheWriteEffectiveFrom: entry.cacheWriteEffectiveFrom } : {}),
+                    ...(entry.cacheWriteMinTokens !== undefined ? { cacheWriteMinTokens: entry.cacheWriteMinTokens } : {}),
+                } : {}),
+            });
+        }
+        // Derive Vertex Priority regional rates (us/eu) from the model's Vertex
+        // Standard regional multiplier without adding nested fields that older
+        // remote-catalog parsers reject on priority entries.
+        if (entry?.source !== 'vertexai' || entry?.tier !== 'priority') return null;
+        const standard = standardEntriesByModel?.get(entry.model);
+        if (!standard?.regional || !(standard.input > 0)) return null;
+        const baseRatio = standard.regional.input / standard.input;
+        const scale = field => {
+            if (entry[field] === undefined) return undefined;
+            const ratio = standard[field] > 0 && standard.regional[field] !== undefined
+                ? standard.regional[field] / standard[field]
+                : baseRatio;
+            return roundUsd(entry[field] * ratio);
+        };
+        const writeRatio = standard.cacheWriteInput > 0 && standard.regionalCacheWriteInput !== undefined
+            ? standard.regionalCacheWriteInput / standard.cacheWriteInput
+            : baseRatio;
         return normalizePrice({
-            ...entry.regional,
-            ...(entry.regionalCacheWriteInput !== undefined ? {
-                cacheWriteInput: entry.regionalCacheWriteInput,
+            input: scale('input'),
+            cachedInput: scale('cachedInput'),
+            output: scale('output'),
+            ...(entry.cacheWriteInput !== undefined ? {
+                cacheWriteInput: roundUsd(entry.cacheWriteInput * writeRatio),
                 ...(entry.cacheWriteEffectiveFrom ? { cacheWriteEffectiveFrom: entry.cacheWriteEffectiveFrom } : {}),
                 ...(entry.cacheWriteMinTokens !== undefined ? { cacheWriteMinTokens: entry.cacheWriteMinTokens } : {}),
             } : {}),
@@ -152,7 +194,7 @@ export function createCostContext({ getContext, idFactory = createConversationId
         const catalog = getPricing();
         const today = getGoogleCalendarDate(now()) ?? new Date(now()).toISOString().slice(0, 10);
         const entries = catalog.entries.filter(entry => !entry.validUntil || today <= entry.validUntil);
-        return { catalog, entries };
+        return { catalog, entries, standardEntriesByModel: indexStandardVertexEntries(entries) };
     }
 
     // Catalog rates are keyed by source/model/tier, plus a regional key for
@@ -160,9 +202,10 @@ export function createCostContext({ getContext, idFactory = createConversationId
     // both, so a user's own price applies to every endpoint.
     function getPrices() {
         const prices = {};
-        for (const entry of catalogPrices().entries) {
+        const { entries, standardEntriesByModel } = catalogPrices();
+        for (const entry of entries) {
             prices[priceKey(entry)] = normalizePrice(entry);
-            const regional = buildRegionalPrice(entry);
+            const regional = buildRegionalPrice(entry, standardEntriesByModel);
             if (regional) prices[regionalPriceKey(entry)] = regional;
         }
         for (const [key, value] of Object.entries(settings().prices)) {
@@ -177,9 +220,9 @@ export function createCostContext({ getContext, idFactory = createConversationId
 
     function getPriceInfo(key) {
         if (normalizePrice(settings().prices[priceKey(key)])) return { source: 'manual' };
-        const { catalog, entries } = catalogPrices();
+        const { catalog, entries, standardEntriesByModel } = catalogPrices();
         const entry = entries.find(entry => priceKey(entry) === priceKey(key));
-        const regional = buildRegionalPrice(entry);
+        const regional = buildRegionalPrice(entry, standardEntriesByModel);
         return entry ? {
             source: 'catalog',
             updatedAt: catalog.updatedAt,

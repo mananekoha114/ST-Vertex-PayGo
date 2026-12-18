@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 Mana Nekoha
  * This Source Code Form is subject to the Mozilla Public License, v. 2.0. */
 
-import { AI_STUDIO_SOURCE, CACHE_CONTROL, DEFAULT_STATE, isGoogleSource, TIER, VERTEX_SOURCE } from './constants.js';
+import { AI_STUDIO_SOURCE, CACHE_CONTROL, DEFAULT_STATE, isGoogleSource, isVertexTierRegionAllowed, TIER, VERTEX_SOURCE } from './constants.js';
 import { supportsCacheControlModel } from './gemini4-models.js';
 import { createLocalizer, localizeSupport, localizeValidation } from './i18n.js';
 import { getModelPolicy, getTierSupport } from './model-policy.js';
@@ -193,9 +193,10 @@ export function createTauriUi({ getContext, connections, yaml, documentRef = glo
             if (item.source === AI_STUDIO_SOURCE) requested.paygoOnly = false;
             const before = signature(item);
             let region = item.region;
-            if (item.source === VERTEX_SOURCE && requested.tier !== TIER.STANDARD && region !== 'global') {
+            if (item.source === VERTEX_SOURCE && !isVertexTierRegionAllowed(requested.tier, region)) {
+                const isPriority = requested.tier === TIER.PRIORITY;
                 const result = await context.Popup.show.confirm(
-                    localize('vertex_paygo.popup.tier_region.title', { tier: requested.tier }),
+                    localize(isPriority ? 'vertex_paygo.popup.tier_region.priority_title' : 'vertex_paygo.popup.tier_region.title', { tier: requested.tier }),
                     localize('vertex_paygo.popup.tier_region.body', { region: region || 'us-central1' }),
                     { okButton: localize('vertex_paygo.popup.tier_region.accept', { tier: requested.tier }),
                         cancelButton: localize('vertex_paygo.tauri.cancel'), defaultResult: context.POPUP_RESULT.NEGATIVE });

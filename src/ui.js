@@ -521,10 +521,21 @@ export function createPayGoUi({
         } else if (state.tier === TIER.STANDARD) {
             controls.policyStatus.textContent = localize('vertex_paygo.status.standard_paygo_only');
         } else {
-            controls.policyStatus.textContent = localize(getSource() === AI_STUDIO_SOURCE
-                ? 'vertex_paygo.ai_studio.status' : 'vertex_paygo.status.tier_global', {
-                tier: getTierLabel(localize, state.tier),
-            });
+            const currentRegion = getRegion().trim().toLowerCase();
+            if (getSource() === AI_STUDIO_SOURCE) {
+                controls.policyStatus.textContent = localize('vertex_paygo.ai_studio.status', {
+                    tier: getTierLabel(localize, state.tier),
+                });
+            } else if (currentRegion && currentRegion !== 'global') {
+                controls.policyStatus.textContent = localize('vertex_paygo.status.tier_region', {
+                    tier: getTierLabel(localize, state.tier),
+                    region: currentRegion,
+                });
+            } else {
+                controls.policyStatus.textContent = localize('vertex_paygo.status.tier_global', {
+                    tier: getTierLabel(localize, state.tier),
+                });
+            }
         }
     }
 
@@ -760,8 +771,11 @@ export function createPayGoUi({
 
     async function showTierRegionConflict(tier, decision) {
         const tierLabel = getTierLabel(localize, tier);
+        const titleKey = tier === TIER.PRIORITY
+            ? 'vertex_paygo.popup.tier_region.priority_title'
+            : 'vertex_paygo.popup.tier_region.title';
         return await popup.show.confirm(
-            localize('vertex_paygo.popup.tier_region.title', { tier: tierLabel }),
+            localize(titleKey, { tier: tierLabel }),
             localize('vertex_paygo.popup.tier_region.body', { region: decision.decline.region }),
             {
                 okButton: localize('vertex_paygo.popup.tier_region.accept', { tier: tierLabel }),
@@ -809,7 +823,10 @@ export function createPayGoUi({
         const parameters = { model, region, regions: regions.join(', '), suggested: suggestedRegion };
         const body = [localize('vertex_paygo.popup.region_support.body', parameters)];
         if (decision.decline.state.tier !== state.tier) {
-            body.push(localize('vertex_paygo.popup.region_support.tier_note', { tier: getTierLabel(localize, state.tier) }));
+            const tierNoteKey = state.tier === TIER.PRIORITY
+                ? 'vertex_paygo.popup.region_support.priority_tier_note'
+                : 'vertex_paygo.popup.region_support.tier_note';
+            body.push(localize(tierNoteKey, { tier: getTierLabel(localize, state.tier) }));
         }
         return await popup.show.confirm(
             localize('vertex_paygo.popup.region_support.title', parameters),
@@ -955,11 +972,14 @@ export function createPayGoUi({
         render();
         try {
             const tierLabel = getTierLabel(localize, state.tier);
+            const regionBodyKey = state.tier === TIER.PRIORITY
+                ? 'vertex_paygo.popup.region.priority_body'
+                : 'vertex_paygo.popup.region.body';
             await reconcileGuard.settle(
                 token,
                 popup.show.confirm(
                     localize('vertex_paygo.popup.region.title'),
-                    localize('vertex_paygo.popup.region.body', { tier: tierLabel }),
+                    localize(regionBodyKey, { tier: tierLabel }),
                     {
                         okButton: localize('vertex_paygo.popup.region.accept'),
                         cancelButton: localize('vertex_paygo.popup.region.decline', { tier: tierLabel }),

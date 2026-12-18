@@ -374,7 +374,8 @@ export function createPayGoUi({
         const settings = context.chatCompletionSettings ?? {};
         const profile = getActiveProfile(context);
         const reverseProxy = String(settings.reverse_proxy || profile?.reverse_proxy || profile?.reverseProxy || '').trim();
-        if (reverseProxy || profile?.['secret-id']) return undefined;
+        const baseUrl = String(settings.base_url || profile?.['base-url'] || profile?.base_url || profile?.baseUrl || '').trim();
+        if (reverseProxy || baseUrl || profile?.['secret-id']) return undefined;
         const raw = settings.vertexai_auth_mode
             ?? (hasAuthModeSelect ? authModeSelect.value : undefined);
         return raw !== undefined && String(raw).trim() !== '' ? String(raw).trim().toLowerCase() : undefined;

@@ -67,7 +67,9 @@ export function installRequestTransport({ context, stateProvider, target = globa
         if (!isGoogleSource(data?.chat_completion_source)) return;
         const background = data[REQUEST_STATE]?.background === true;
         if (background) return;
-        Object.assign(data, markRequest(data, stateProvider(), origin));
+        const marked = markRequest(data, stateProvider(), origin);
+        Object.assign(data, marked);
+        if (marked[REQUEST_STATE]?.sink) delete data.base_url;
         data[REQUEST_STATE].usageChatId = captureUsageContext();
         data[REQUEST_STATE].background = background;
         data[REQUEST_STATE].messageCostToken = background ? null
@@ -111,6 +113,11 @@ export function installRequestTransport({ context, stateProvider, target = globa
         if (metadata?.sink && data.reverse_proxy === metadata.sink) {
             data.reverse_proxy = metadata.originalReverseProxy ?? '';
             data.proxy_password = metadata.originalProxyPassword ?? '';
+            if (metadata.originalBaseUrl !== undefined) {
+                data.base_url = metadata.originalBaseUrl;
+            } else {
+                delete data.base_url;
+            }
         }
         requestStates.set(data, state);
         requestOptions.set(data, { background, ...(signal ? { signal } : {}) });

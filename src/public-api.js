@@ -162,7 +162,7 @@ export function createPublicApi({
         const region = source === VERTEX_SOURCE ? resolveVertexRegion(data, vertexDefaults) : undefined;
         const reverseProxy = inspect.originalReverseProxy.trim();
         const baseUrl = inspect.originalBaseUrl.trim();
-        const effectiveAuthMode = source === VERTEX_SOURCE && !reverseProxy && !data.secret_id
+        const effectiveAuthMode = source === VERTEX_SOURCE && !reverseProxy && !baseUrl && !data.secret_id
             ? (String(data.vertexai_auth_mode ?? vertexDefaults?.vertexai_auth_mode ?? 'express').trim().toLowerCase() || 'express')
             : undefined;
 
@@ -210,14 +210,14 @@ export function createPublicApi({
                 },
                 vertexDefaults,
             ),
-            ...(!reverseProxy && baseUrl && source === AI_STUDIO_SOURCE ? { base_url: baseUrl } : {}),
+            ...(!reverseProxy && baseUrl ? { base_url: baseUrl } : {}),
             ...(usageChatId ? { usageChatId } : {}),
             usageOrigin,
             usagePrice,
         };
 
         const prepared = await serverClient.prepare(payload, signal ? { signal } : undefined);
-        if (source === VERTEX_SOURCE && !reverseProxy
+        if (source === VERTEX_SOURCE && !reverseProxy && !baseUrl
             && isVertexMultiRegion(payload.vertexai_region)
             && !serverSupportsVertexMultiRegion(prepared, payload.vertexai_region)) {
             throw new PayGoRequestError(

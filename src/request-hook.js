@@ -53,6 +53,12 @@ export function installFailureSink(generateData, _origin, secretFactory = create
         // See comment above.
     }
 
+    try {
+        delete generateData.base_url;
+    } catch {
+        // See comment above.
+    }
+
     // Never point this fallback at the ST HTTP server: its global CSRF gate
     // would hide the preparation error behind an unauthenticated backend POST.
     try {
@@ -92,7 +98,7 @@ export function buildPreparePayload(generateData, state, upstreamProxy = generat
         ...(reverseProxy ? {
             reverse_proxy: reverseProxy,
             proxy_password: String(upstreamProxy.proxy_password ?? ''),
-        } : baseUrl && source === AI_STUDIO_SOURCE ? {
+        } : baseUrl ? {
             base_url: baseUrl,
         } : {}),
         ...(generateData.secret_id ? { secret_id: generateData.secret_id } : {}),
@@ -110,6 +116,7 @@ export function buildPreparePayload(generateData, state, upstreamProxy = generat
 export function applyPreparedProxy(generateData, prepared) {
     generateData.reverse_proxy = prepared.proxyUrl;
     generateData.proxy_password = prepared.proxySecret;
+    delete generateData.base_url;
     return generateData;
 }
 
@@ -174,7 +181,7 @@ export function createRequestHook({
             : undefined;
         const existingReverseProxy = String(generateData.reverse_proxy ?? '').trim();
         const existingBaseUrl = String(generateData.base_url ?? '').trim();
-        const effectiveAuthMode = source === VERTEX_SOURCE && !existingReverseProxy && !generateData.secret_id
+        const effectiveAuthMode = source === VERTEX_SOURCE && !existingReverseProxy && !existingBaseUrl && !generateData.secret_id
             ? pickNonEmptyString(generateData.vertexai_auth_mode, vertexDefaults?.vertexai_auth_mode, 'express').toLowerCase()
             : undefined;
         const upstreamProxy = {
@@ -236,7 +243,7 @@ export function createRequestHook({
             const prepared = signal
                 ? await serverClient.prepare(payload, { signal })
                 : await serverClient.prepare(payload);
-            if (payload.chat_completion_source === VERTEX_SOURCE && !payload.reverse_proxy
+            if (payload.chat_completion_source === VERTEX_SOURCE && !payload.reverse_proxy && !payload.base_url
                 && isVertexMultiRegion(payload.vertexai_region)
                 && !serverSupportsVertexMultiRegion(prepared, payload.vertexai_region)) {
                 throw new PayGoRequestError(

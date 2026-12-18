@@ -413,7 +413,7 @@ test('missing Vertex auth mode and region inherit from vertexDefaultsProvider an
     assert.match(errors[0], /HTTP 500.*VERTEX_OAUTH_UPSTREAM_ERROR/u);
 });
 
-test('buildPreparePayload and request hook forward base_url for AI Studio only when reverse_proxy is absent', async () => {
+test('buildPreparePayload and request hook forward base_url for AI Studio and Vertex AI when reverse_proxy is absent', async () => {
     const studioBaseUrl = buildPreparePayload(
         { chat_completion_source: 'makersuite', model: 'gemini-2.5-pro', stream: false, base_url: ' https://studio-proxy.example/v1 ' },
         { tier: TIER.STANDARD, paygoOnly: false },
@@ -429,14 +429,16 @@ test('buildPreparePayload and request hook forward base_url for AI Studio only w
     assert.equal(studioBoth.reverse_proxy, 'https://rp.example');
     assert.equal('base_url' in studioBoth, false);
 
-    // Vertex ignores base_url.
+    // Vertex AI also forwards Luker base_url when reverse_proxy is absent.
     const vertexWithBaseUrl = buildPreparePayload(
-        vertexData({ base_url: 'https://ignored.example' }),
+        vertexData({ base_url: ' https://vertex-proxy.example/v1 ' }),
         { tier: TIER.STANDARD, paygoOnly: false },
     );
-    assert.equal('base_url' in vertexWithBaseUrl, false);
+    assert.equal(vertexWithBaseUrl.base_url, 'https://vertex-proxy.example/v1');
+    assert.equal('reverse_proxy' in vertexWithBaseUrl, false);
 
-    // Hook captures generateData.base_url into upstreamProxy for makersuite.
+    // Hook captures generateData.base_url for both sources, strips base_url after applying loopback proxy,
+    // and skips official multi-region full-auth blocking when base_url is configured.
     const prepareArgs = [];
     const hook = createRequestHook({
         stateProvider: () => ({ tier: TIER.STANDARD, paygoOnly: false }),
@@ -453,6 +455,20 @@ test('buildPreparePayload and request hook forward base_url for AI Studio only w
     assert.equal(prepareArgs.length, 1);
     assert.equal(prepareArgs[0].length, 1); // no 2nd arg when signal is undefined
     assert.equal(prepareArgs[0][0].base_url, 'https://custom.studio.example');
+    assert.equal(req.reverse_proxy, 'http://127.0.0.1:32145/proxy/ticket');
+    assert.equal('base_url' in req, false);
+
+    const vertexReq = vertexData({
+        model: 'gemini-4-neon',
+        vertexai_region: 'us',
+        vertexai_auth_mode: 'express',
+        base_url: ' https://custom.vertex.example/v1 ',
+    });
+    await hook(vertexReq);
+    assert.equal(prepareArgs.length, 2);
+    assert.equal(prepareArgs[1][0].base_url, 'https://custom.vertex.example/v1');
+    assert.equal(vertexReq.reverse_proxy, 'http://127.0.0.1:32145/proxy/ticket');
+    assert.equal('base_url' in vertexReq, false);
 });
 
 test('request hook forwards signal and handles abort during prepare without error toast', async () => {

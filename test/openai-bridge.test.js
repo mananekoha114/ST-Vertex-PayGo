@@ -36,6 +36,12 @@ test('connection snapshot accepts native Google only and matches selected profil
     context.chatCompletionSettings.reverse_proxy = 'https://custom.invalid';
     assert.equal(currentBridgeConnection(context).code, 'proxy');
     context.chatCompletionSettings.reverse_proxy = '';
+    context.chatCompletionSettings.base_url = 'https://luker-proxy.invalid/v1';
+    assert.equal(currentBridgeConnection(context).code, 'proxy');
+    context.chatCompletionSettings.base_url = '';
+    context.extensionSettings.connectionManager.profiles[0]['base-url'] = 'https://profile-proxy.invalid/v1';
+    assert.equal(currentBridgeConnection(context).code, 'proxy');
+    context.extensionSettings.connectionManager.profiles[0]['base-url'] = '';
     context.chatCompletionSettings.chat_completion_source = 'openai';
     assert.equal(currentBridgeConnection(context).code, 'source');
     context.chatCompletionSettings.chat_completion_source = 'makersuite';

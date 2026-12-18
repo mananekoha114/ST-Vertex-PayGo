@@ -2,11 +2,11 @@
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. https://mozilla.org/MPL/2.0/ */
 
-import { DEFAULT_STATE, EXTENSION_ID, isGoogleSource, VERTEX_SOURCE } from './constants.js';
+import { CACHE_CONTROL, DEFAULT_STATE, EXTENSION_ID, isGoogleSource, VERTEX_SOURCE } from './constants.js';
 import { createRequestHook, installFailureSink, resolveVertexRegion } from './request-hook.js';
 import { normalizeState, requiresPlugin } from './state-machine.js';
 import { enrichGemini4ModelList, getGemini4RequestTarget, isNativeGemini4Request, localizeGemini4Response } from './gemini4-request.js';
-import { serverSupportsNativeGemini4 } from './gemini4-models.js';
+import { serverSupportsNativeGemini4, supportsCacheControlModel } from './gemini4-models.js';
 import { createGemini4SignatureTracker } from './gemini4-signatures.js';
 import { createGemini4ReasoningTracker } from './gemini4-reasoning.js';
 
@@ -146,6 +146,9 @@ export function installRequestTransport({ context, stateProvider, target = globa
             }
             if (prepared) {
                 try {
+                    const effectiveCacheControl = state.cacheControl === CACHE_CONTROL.OFF && supportsCacheControlModel(data.model)
+                        ? CACHE_CONTROL.OFF
+                        : CACHE_CONTROL.DEFAULT;
                     onPrepared?.(Object.freeze({
                         usageId: prepared.usageId ?? null,
                         usageChatId: usageChatId ?? null,
@@ -153,6 +156,7 @@ export function installRequestTransport({ context, stateProvider, target = globa
                         model: data.model,
                         tier: state.tier,
                         paygoOnly: Boolean(state.paygoOnly),
+                        cacheControl: effectiveCacheControl,
                         stream: Boolean(data.stream),
                         nativeGemini4,
                         nativeGeminiApiVersion: nativeGemini4 ? prepared.nativeGeminiApiVersion : null,
@@ -165,6 +169,7 @@ export function installRequestTransport({ context, stateProvider, target = globa
             if (costToken) observe('prepared', costToken, prepared?.usageId, {
                 chatId: usageChatId, model: data.model, source: data.chat_completion_source,
                 tier: state.tier, stream: Boolean(data.stream), price: requestUsage.get(data).usagePrice,
+                ...(state.cacheControl === CACHE_CONTROL.OFF && supportsCacheControlModel(data.model) ? { cacheControl: CACHE_CONTROL.OFF } : {}),
             });
         } catch (error) {
             if (costToken) observe('failed', costToken);

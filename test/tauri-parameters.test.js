@@ -94,18 +94,18 @@ test('persistent include_* settings and object-valued fields are supported', () 
         'X-Existing': 'yes',
         'X-Vertex-AI-LLM-Shared-Request-Type': 'priority',
     });
-    assert.deepEqual(readTauriState(output, { yaml }), { version: 1, tier: TIER.PRIORITY, paygoOnly: false });
+    assert.deepEqual(readTauriState(output, { yaml }), { version: 1, tier: TIER.PRIORITY, paygoOnly: false, cacheControl: 'default' });
 });
 
 test('state inference is request-local and unknown service tiers fail closed', () => {
     assert.deepEqual(readTauriState({
         chat_completion_source: VERTEX_SOURCE,
         custom_include_headers: { 'x-vertex-ai-llm-request-type': 'shared', 'x-vertex-ai-llm-shared-request-type': 'FLEX' },
-    }, { yaml }), { version: 1, tier: TIER.FLEX, paygoOnly: true });
+    }, { yaml }), { version: 1, tier: TIER.FLEX, paygoOnly: true, cacheControl: 'default' });
     assert.deepEqual(readTauriState({
         chat_completion_source: AI_STUDIO_SOURCE,
         parameters: { custom_include_body: yaml.stringify({ service_tier: 'flex' }) },
-    }, { yaml }), { version: 1, tier: TIER.FLEX, paygoOnly: false });
+    }, { yaml }), { version: 1, tier: TIER.FLEX, paygoOnly: false, cacheControl: 'default' });
     assert.equal(hasTauriManagedParameters({
         chat_completion_source: VERTEX_SOURCE,
         custom_include_body: yaml.stringify({ temperature: 0.7 }),
@@ -136,7 +136,7 @@ test('a user timeout alone does not infer Vertex Flex', () => {
     assert.deepEqual(readTauriState({
         chat_completion_source: VERTEX_SOURCE,
         custom_include_headers: yaml.stringify({ 'X-Server-Timeout': '1800' }),
-    }, { yaml }), { version: 1, tier: TIER.STANDARD, paygoOnly: false });
+    }, { yaml }), { version: 1, tier: TIER.STANDARD, paygoOnly: false, cacheControl: 'default' });
 });
 
 test('excluded body keys retain case-sensitive distinct entries', () => {

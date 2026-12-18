@@ -7,10 +7,12 @@
 
 import {
     AI_STUDIO_SOURCE,
+    CACHE_CONTROL,
     DEFAULT_STATE,
     TIER,
     VERTEX_SOURCE,
 } from './constants.js';
+import { supportsCacheControlModel } from './gemini4-models.js';
 import { normalizeState } from './state-machine.js';
 
 /**
@@ -23,8 +25,8 @@ export const TAURI_MANAGED_HEADER_NAMES = Object.freeze([
     'X-Vertex-AI-LLM-Shared-Request-Type',
     'X-Server-Timeout',
 ]);
-export const TAURI_MANAGED_BODY_NAMES = Object.freeze(['service_tier']);
-export const TAURI_MANAGED_EXCLUDE_NAMES = Object.freeze(['service_tier']);
+export const TAURI_MANAGED_BODY_NAMES = Object.freeze(['service_tier', 'cache_control']);
+export const TAURI_MANAGED_EXCLUDE_NAMES = Object.freeze(['service_tier', 'cache_control']);
 
 const REQUEST_FIELD_NAMES = Object.freeze({
     body: ['custom_include_body', 'include_body', 'customIncludeBody'],
@@ -270,13 +272,38 @@ function serializeExclusions(info, original, yaml) {
     return stringifyValue(info.keys, original, yaml, 'excluded body');
 }
 
+function readBodyCacheControl(body) {
+    const hasSnake = Object.hasOwn(body, 'cache_control');
+    const hasCamel = Object.hasOwn(body, 'cacheControl');
+    if (!hasSnake && !hasCamel) return CACHE_CONTROL.DEFAULT;
+    if (hasSnake && hasCamel) {
+        throw new TauriParameterError('Conflicting cache_control and cacheControl body fields.', {
+            code: 'TAURI_UNKNOWN_CACHE_CONTROL',
+        });
+    }
+    const raw = hasSnake ? body.cache_control : body.cacheControl;
+    if (raw === null || raw === undefined || raw === '') return CACHE_CONTROL.DEFAULT;
+    if (!isRecord(raw) || Object.keys(raw).some(key => key !== 'mode')) {
+        throw new TauriParameterError('Unsupported native cache_control value.', {
+            code: 'TAURI_UNKNOWN_CACHE_CONTROL',
+        });
+    }
+    const mode = String(raw.mode ?? '').trim().toLowerCase();
+    if (!['', CACHE_CONTROL.DEFAULT, CACHE_CONTROL.OFF].includes(mode)) {
+        throw new TauriParameterError(`Unsupported native cache_control.mode: ${mode}`, {
+            code: 'TAURI_UNKNOWN_CACHE_CONTROL',
+        });
+    }
+    return mode === CACHE_CONTROL.OFF ? CACHE_CONTROL.OFF : CACHE_CONTROL.DEFAULT;
+}
+
 function hasManagedBody(body) {
-    return Object.keys(body).some(key => MANAGED_BODY_KEYS.has(key));
+    return Object.keys(body).some(key => MANAGED_BODY_KEYS.has(key) || key === 'cacheControl');
 }
 
 function removeManagedBody(body) {
     for (const key of Object.keys(body)) {
-        if (MANAGED_BODY_KEYS.has(key)) delete body[key];
+        if (MANAGED_BODY_KEYS.has(key) || key === 'cacheControl') delete body[key];
     }
 }
 
@@ -356,7 +383,7 @@ export function hasExplicitTauriState(data, { yaml } = {}) {
     const { container } = chooseContainer(data);
     const body = bodyObject(parseValue(valueForField(container, 'body'), yaml, 'body'));
     const headers = normalizeHeaders(parseValue(valueForField(container, 'headers'), yaml, 'headers'));
-    if (Object.hasOwn(body, 'service_tier')) return true;
+    if (Object.hasOwn(body, 'service_tier') || Object.hasOwn(body, 'cache_control') || Object.hasOwn(body, 'cacheControl')) return true;
     return Object.entries(headers).some(([key, value]) => {
         const lower = key.toLowerCase();
         return lower === 'x-vertex-ai-llm-request-type'
@@ -436,6 +463,7 @@ export function readTauriState(data, { yaml } = {}) {
             code: 'TAURI_UNKNOWN_SERVICE_TIER',
         });
     }
+    normalized.cacheControl = readBodyCacheControl(body);
 
     if (source === AI_STUDIO_SOURCE || (!sourceOf(data) && serviceTier)) {
         normalized.tier = serviceTier === TIER.FLEX ? TIER.FLEX : TIER.STANDARD;
@@ -497,10 +525,13 @@ export function applyTauriParameters(data, state, { yaml } = {}) {
             });
         }
     }
+    readBodyCacheControl(body);
+
+    const rawExclusions = exclusionInfo(parseValue(excludeOriginal, yaml, 'excluded body'));
 
     // First remove all values owned by this adapter.  This also strips stale
     // Vertex headers when a saved source/preset is switched to AI Studio, and
-    // strips service_tier when a Gemini source is switched back to Standard.
+    // strips service_tier / cache_control when switched back to defaults.
     removeManagedBody(body);
     removeManagedHeaders(headers);
     removeManagedExclusions(exclusions);
@@ -515,14 +546,24 @@ export function applyTauriParameters(data, state, { yaml } = {}) {
         // The Tauri makersuite adapter consumes this body field.  An existing
         // exclusion would run after include-body merging and silently remove
         // it, so fail before the request can reach Rust.
-        const rawExclusions = exclusionInfo(parseValue(excludeOriginal, yaml, 'excluded body'));
-        if (rawExclusions.keys.some(key => MANAGED_EXCLUDE_KEYS.has(String(key)))) {
+        if (rawExclusions.keys.some(key => String(key) === 'service_tier')) {
             throw new TauriParameterError('Native AI Studio Flex conflicts with an excluded service_tier field.', {
                 code: 'TAURI_EXCLUDE_CONFLICT',
             });
         }
         body.service_tier = TIER.FLEX;
         setHeader(headers, 'X-Server-Timeout', '1800');
+    }
+
+    const model = String(data?.model ?? '').trim();
+    const cacheControlApplicable = !model || supportsCacheControlModel(model);
+    if (current.cacheControl === CACHE_CONTROL.OFF && cacheControlApplicable) {
+        if (rawExclusions.keys.some(key => ['cache_control', 'cacheControl'].includes(String(key)))) {
+            throw new TauriParameterError('Disabling cache writes conflicts with an excluded cache_control field.', {
+                code: 'TAURI_EXCLUDE_CONFLICT',
+            });
+        }
+        body.cache_control = { mode: 'off' };
     }
 
     const bodyValue = stringifyValue(body, bodyOriginal, yaml, 'body');

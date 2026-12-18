@@ -36,7 +36,7 @@ export function createPriceSettingsUi({ documentRef = globalThis.document,
     const priceMeta = element(documentRef, 'p', 'vertex-paygo-cost-price-meta');
     const keyFields = { source: '来源', model: '模型', tier: '服务层级' };
     const priceFields = {
-        input: '输入', cachedInput: '缓存输入', output: '输出',
+        input: '输入', cachedInput: '缓存输入', cacheWriteInput: '缓存写入（可选）', output: '输出',
         longContextThreshold: '长上下文阈值（token）', longInput: '长上下文输入',
         longCachedInput: '长上下文缓存输入', longOutput: '长上下文输出',
     };
@@ -127,10 +127,18 @@ export function createPriceSettingsUi({ documentRef = globalThis.document,
         const labels = { manual: '手动价格', catalog: '自动价格', missing: '暂无价格' };
         const parts = [labels[info.source] ?? '暂无价格'];
         if (info.updatedAt) parts.push(`核验 ${info.updatedAt}`);
-        if (info.validUntil) parts.push(`有效至 ${info.validUntil}`);
+        if (info.validUntil) parts.push(`有效至 ${info.validUntil} PT`);
+        if (info.cacheWriteInput !== undefined) {
+            const schedule = info.cacheWriteEffectiveFrom
+                ? `（${info.cacheWriteEffectiveFrom} PT 起${info.cacheWriteMinTokens ? `，≥${info.cacheWriteMinTokens} token` : ''}）`
+                : '';
+            parts.push(`缓存写入 ${info.cacheWriteInput}${schedule}`);
+        }
         // Vertex non-global endpoints may cost more; the form edits the global rate.
         if (info.regional) {
-            parts.push(`地区端点：输入 ${info.regional.input} / 缓存输入 ${info.regional.cachedInput} / 输出 ${info.regional.output}`);
+            const regionalWrite = info.regional.cacheWriteInput !== undefined
+                ? ` / 缓存写入 ${info.regional.cacheWriteInput}` : '';
+            parts.push(`地区端点：输入 ${info.regional.input} / 缓存输入 ${info.regional.cachedInput}${regionalWrite} / 输出 ${info.regional.output}`);
         }
         priceMeta.replaceChildren(element(documentRef, 'span', '', parts.join(' · ')));
         if (typeof info.sourceUrl === 'string' && info.sourceUrl.startsWith('https://')) {

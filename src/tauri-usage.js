@@ -8,7 +8,8 @@ const UNASSIGNED_CREDENTIAL_ID = '__unassigned__';
 const VALID_ORIGINS = new Set(['chat', 'chat-background', 'background', 'bridge']);
 const SECRET_CATALOG_KEYS = ['api_key_makersuite', 'api_key_vertexai', 'vertexai_service_account_json'];
 const MAX_CAPTURE = 1024 * 1024;
-const COUNTS = ['promptTokenCount', 'cachedContentTokenCount', 'candidatesTokenCount', 'thoughtsTokenCount', 'toolUsePromptTokenCount'];
+const COUNTS = ['promptTokenCount', 'cachedContentTokenCount', 'cacheWriteTokenCount', 'candidatesTokenCount', 'thoughtsTokenCount', 'toolUsePromptTokenCount'];
+const CACHE_WRITE_ALIASES = ['cacheWriteTokenCount', 'cachedContentWriteTokenCount', 'cacheCreationTokenCount', 'cacheCreationInputTokenCount', 'cache_write_token_count', 'cache_creation_input_tokens'];
 const DETAILS = ['promptTokensDetails', 'cacheTokensDetails', 'candidatesTokensDetails'];
 
 function method(store, name) {
@@ -43,6 +44,7 @@ function sanitizeCredentialLabel(value) {
 function metadata(value, idFactory) {
     const out = {};
     for (const key of ['id', 'source', 'model', 'region', 'tier', 'paygoOnly', 'stream', 'startedAt']) if (value?.[key] !== undefined) out[key] = value[key];
+    if (value?.cacheControl === 'off') out.cacheControl = 'off';
     out.chatId = value?.chatId === undefined ? null : value.chatId;
     if (value?.credentialId !== undefined) out.credentialId = sanitizeCredentialId(value.credentialId);
     if (value?.credentialLabel !== undefined) out.credentialLabel = sanitizeCredentialLabel(value.credentialLabel);
@@ -135,6 +137,12 @@ function exactUsage(value) {
     if (!source || typeof source !== 'object' || Array.isArray(source)) return null;
     const out = {};
     for (const key of COUNTS) { const count = integer(source[key]); if (count !== undefined) out[key] = count; }
+    if (out.cacheWriteTokenCount === undefined) {
+        for (const alias of CACHE_WRITE_ALIASES) {
+            const count = integer(source[alias]);
+            if (count !== undefined) { out.cacheWriteTokenCount = count; break; }
+        }
+    }
     if (typeof source.trafficType === 'string') out.trafficType = source.trafficType;
     for (const key of DETAILS) { const clean = details(source[key]); if (clean !== undefined) out[key] = clean; }
     return Object.keys(out).length ? out : null;
@@ -146,9 +154,13 @@ function normalizedUsage(value) {
     const nestedCached = integer(source.prompt_tokens_details?.cached_tokens)
         ?? (Array.isArray(source.prompt_tokens_details)
             ? source.prompt_tokens_details.reduce((sum, item) => sum + (integer(item?.cached_tokens) ?? 0), 0) : undefined);
+    const nestedCacheWrite = integer(source.prompt_tokens_details?.cache_write_tokens)
+        ?? integer(source.prompt_tokens_details?.cache_creation_tokens)
+        ?? integer(source.prompt_tokens_details?.cache_creation_input_tokens);
     const out = {
         promptTokenCount: pick('promptTokenCount', 'inputTokens', 'input_tokens', 'prompt_tokens'),
         cachedContentTokenCount: pick('cachedContentTokenCount', 'cachedInputTokens', 'cached_input_tokens', 'cache_read_input_tokens') ?? nestedCached,
+        cacheWriteTokenCount: pick(...CACHE_WRITE_ALIASES) ?? nestedCacheWrite,
         candidatesTokenCount: pick('candidatesTokenCount', 'outputTokens', 'output_tokens', 'completion_tokens'),
         thoughtsTokenCount: pick('thoughtsTokenCount', 'thoughtTokens', 'thought_tokens', 'reasoning_tokens'),
     };

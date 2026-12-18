@@ -20,7 +20,7 @@ const shiftDate = (date, days) => new Date(Date.parse(date) + days * 86_400_000)
 const regionsDate = days => shiftDate(BUNDLED_MODEL_POLICY.regions.updatedAt, days);
 const now = Math.max(...[BUNDLED_MODEL_POLICY.updatedAt, BUNDLED_MODEL_POLICY.aiStudio.updatedAt,
     BUNDLED_MODEL_POLICY.pricing.updatedAt, BUNDLED_MODEL_POLICY.regions.updatedAt].map(date => Date.parse(date))) + 86_400_000;
-const priority = { version: 1, tier: TIER.PRIORITY, paygoOnly: false };
+const priority = { version: 1, tier: TIER.PRIORITY, paygoOnly: false, cacheControl: 'default' };
 
 function regions(standard, overrides = {}) {
     return { updatedAt: regionsDate(1), sourceUrl: BUNDLED_MODEL_POLICY.regions.sourceUrl, standard, ...overrides };

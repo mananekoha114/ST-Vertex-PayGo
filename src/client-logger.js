@@ -22,6 +22,7 @@ const STRING_CONTEXT_PATTERNS = Object.freeze({
     model: MODEL_PATTERN,
     provider: /^(?:vertexai|makersuite)$/u,
     tier: /^(?:standard|flex|priority)$/u,
+    cacheControl: /^(?:default|off)$/u,
     region: REGION_PATTERN,
     serverStatus: CODE_PATTERN,
     supportLevel: CODE_PATTERN,

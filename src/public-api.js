@@ -8,17 +8,19 @@
 
 import {
     AI_STUDIO_SOURCE,
+    CACHE_CONTROL,
     CLIENT_VERSION,
     DEFAULT_STATE,
     EXTENSION_ID,
     isGoogleSource,
     isVertexMultiRegion,
     PROTOCOL_VERSION,
+    serverSupportsCacheControl,
     serverSupportsVertexMultiRegion,
     VERTEX_SOURCE,
 } from './constants.js';
 import { createLocalizer, localizeValidation } from './i18n.js';
-import { serverSupportsNativeGemini4 } from './gemini4-models.js';
+import { serverSupportsNativeGemini4, supportsCacheControlModel } from './gemini4-models.js';
 import { hasUnsupportedGemini4Prefill, isNativeGemini4Request } from './gemini4-request.js';
 import { buildPreparePayload, PayGoRequestError, resolveVertexRegion } from './request-hook.js';
 import { normalizeState, requiresPlugin, validatePluginState } from './state-machine.js';
@@ -86,6 +88,7 @@ export function createPublicApi({
             model,
             tier: state.tier,
             paygoOnly: Boolean(state.paygoOnly),
+            cacheControl: state.cacheControl,
             originalReverseProxy,
             originalBaseUrl,
             usageChatId: meta?.usageChatId ?? null,
@@ -111,6 +114,7 @@ export function createPublicApi({
             model: String(summary.model ?? '').trim(),
             tier: summary.tier ?? DEFAULT_STATE.tier,
             paygoOnly: Boolean(summary.paygoOnly),
+            cacheControl: summary.cacheControl ?? DEFAULT_STATE.cacheControl,
             stream: Boolean(summary.stream),
             nativeGemini4,
             nativeGeminiApiVersion: nativeGemini4 ? (summary.nativeGeminiApiVersion ?? null) : null,
@@ -149,7 +153,11 @@ export function createPublicApi({
         signal?.throwIfAborted?.();
 
         const inspect = inspectRoute(data);
-        const requestedState = normalizeState(stateOverride ?? { tier: inspect.tier, paygoOnly: inspect.paygoOnly });
+        const requestedState = normalizeState(stateOverride ?? {
+            tier: inspect.tier,
+            paygoOnly: inspect.paygoOnly,
+            cacheControl: inspect.cacheControl,
+        });
         const vertexDefaults = source === VERTEX_SOURCE ? getVertexDefaults?.(data) : undefined;
         const region = source === VERTEX_SOURCE ? resolveVertexRegion(data, vertexDefaults) : undefined;
         const reverseProxy = inspect.originalReverseProxy.trim();
@@ -217,6 +225,14 @@ export function createPublicApi({
                 'MULTI_REGION_SERVER_UPGRADE_REQUIRED',
             );
         }
+        if (payload.cacheControl === CACHE_CONTROL.OFF
+            && supportsCacheControlModel(payload.model)
+            && !serverSupportsCacheControl(prepared)) {
+            throw new PayGoRequestError(
+                localize('vertex_paygo.cache_control.server_upgrade'),
+                'CACHE_CONTROL_SERVER_UPGRADE_REQUIRED',
+            );
+        }
 
         const nativeGemini4 = isNativeGemini4Request(data);
         if (nativeGemini4 && !serverSupportsNativeGemini4(prepared, data.model)) {
@@ -227,6 +243,9 @@ export function createPublicApi({
 
         const nativeGeminiApiVersion = nativeGemini4 ? (prepared.nativeGeminiApiVersion ?? null) : null;
         const resolvedPaygoOnly = source === VERTEX_SOURCE && validation.state.paygoOnly;
+        const resolvedCacheControl = validation.state.cacheControl === CACHE_CONTROL.OFF && supportsCacheControlModel(data.model)
+            ? CACHE_CONTROL.OFF
+            : CACHE_CONTROL.DEFAULT;
 
         emitPrepared({
             usageId: prepared.usageId ?? null,
@@ -235,6 +254,7 @@ export function createPublicApi({
             model: String(data.model ?? '').trim(),
             tier: validation.state.tier,
             paygoOnly: resolvedPaygoOnly,
+            cacheControl: resolvedCacheControl,
             stream: Boolean(data.stream),
             nativeGemini4,
             nativeGeminiApiVersion,
@@ -251,6 +271,7 @@ export function createPublicApi({
             nativeGeminiApiVersion,
             tier: validation.state.tier,
             paygoOnly: resolvedPaygoOnly,
+            cacheControl: resolvedCacheControl,
             price: usagePrice,
         });
     }

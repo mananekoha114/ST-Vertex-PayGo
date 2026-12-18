@@ -1,7 +1,8 @@
 /* Copyright (c) 2026 Mana Nekoha
  * This Source Code Form is subject to the Mozilla Public License, v. 2.0. */
 
-import { AI_STUDIO_SOURCE, DEFAULT_STATE, isGoogleSource, TIER, VERTEX_SOURCE } from './constants.js';
+import { AI_STUDIO_SOURCE, CACHE_CONTROL, DEFAULT_STATE, isGoogleSource, TIER, VERTEX_SOURCE } from './constants.js';
+import { supportsCacheControlModel } from './gemini4-models.js';
 import { createLocalizer, localizeSupport, localizeValidation } from './i18n.js';
 import { getModelPolicy, getTierSupport } from './model-policy.js';
 import { validatePluginState } from './state-machine.js';
@@ -59,10 +60,14 @@ export function createTauriUi({ getContext, connections, yaml, documentRef = glo
     const paygoLabel = element('label', '', { class: 'checkbox_label vertex-paygo-only' });
     const paygo = element('input', '', { type: 'checkbox', id: 'vertex-paygo-only' });
     paygoLabel.append(paygo, element('span', localize('vertex_paygo.paygo_only')));
+    const cacheControlLabel = element('label', '', { class: 'checkbox_label vertex-paygo-cache-control' });
+    const disableCacheWrite = element('input', '', { type: 'checkbox', id: 'vertex-paygo-disable-cache-write' });
+    cacheControlLabel.append(disableCacheWrite, element('span', localize('vertex_paygo.cache_control.disable_write')));
+    const cacheControlHint = element('small', '', { class: 'vertex-paygo-guidance vertex-paygo-cache-control-hint' });
     const status = element('small', '', { class: 'vertex-paygo-status', 'aria-live': 'polite' });
     const scopeRow = element('div', '', { class: 'vertex-paygo-tauri-scope' });
     scopeRow.append(scope, refresh);
-    content.append(scopeLabel, scopeRow, modelLabel, tierLabel, tier, paygoLabel, status,
+    content.append(scopeLabel, scopeRow, modelLabel, tierLabel, tier, paygoLabel, cacheControlLabel, cacheControlHint, status,
         element('small', localize('vertex_paygo.tauri.persistence'), { class: 'vertex-paygo-guidance' }),
         element('small', localize('vertex_paygo.tauri.cost_notice'), { class: 'vertex-paygo-guidance' }));
     const displayGroup = element('div', '', { class: 'vertex-paygo-group' });
@@ -112,6 +117,26 @@ export function createTauriUi({ getContext, connections, yaml, documentRef = glo
             tier.value = item.state?.tier ?? DEFAULT_STATE.tier;
             paygo.checked = item.state?.paygoOnly === true;
             paygoLabel.hidden = aiStudio || !google;
+            const cacheControlSupported = supportsCacheControlModel(item.model);
+            const cacheWriteOff = item.state?.cacheControl === CACHE_CONTROL.OFF;
+            disableCacheWrite.checked = cacheWriteOff;
+            cacheControlLabel.hidden = !google;
+            disableCacheWrite.disabled = busy || !google || (!cacheControlSupported && !cacheWriteOff);
+            if (!google) {
+                cacheControlHint.hidden = true;
+                cacheControlHint.textContent = '';
+            } else if (cacheWriteOff) {
+                cacheControlHint.hidden = false;
+                cacheControlHint.textContent = localize(cacheControlSupported
+                    ? 'vertex_paygo.cache_control.hint_off_active'
+                    : 'vertex_paygo.cache_control.hint_off_ignored');
+            } else if (cacheControlSupported) {
+                cacheControlHint.hidden = false;
+                cacheControlHint.textContent = localize('vertex_paygo.cache_control.hint_default_surcharge');
+            } else {
+                cacheControlHint.hidden = true;
+                cacheControlHint.textContent = '';
+            }
             scope.disabled = busy;
             refresh.disabled = busy;
             tier.disabled = busy || !google;
@@ -130,7 +155,7 @@ export function createTauriUi({ getContext, connections, yaml, documentRef = glo
                 ? localizeValidation(localize, validation, item.state)
                 : localize('vertex_paygo.tauri.applied', { tier: item.state.tier });
         } catch (error) {
-            tier.disabled = paygo.disabled = true;
+            tier.disabled = paygo.disabled = disableCacheWrite.disabled = true;
             scope.disabled = refresh.disabled = busy;
             status.textContent = error.message;
             status.classList.add('vertex-paygo-status--error');
@@ -153,13 +178,18 @@ export function createTauriUi({ getContext, connections, yaml, documentRef = glo
         const context = getContext();
         const beforeSettings = context.chatCompletionSettings;
         busy = true;
-        scope.disabled = tier.disabled = paygo.disabled = refresh.disabled = true;
+        scope.disabled = tier.disabled = paygo.disabled = disableCacheWrite.disabled = refresh.disabled = true;
         floatingTier.render();
         try {
             const item = selected(current);
             if (!item || !isGoogleSource(item.source)) throw new Error(localize('vertex_paygo.tauri.select_google'));
-            const requested = { tier: requestedTier ?? tier.value,
-                paygoOnly: current ? item.state.paygoOnly : paygo.checked };
+            const requested = {
+                tier: requestedTier ?? tier.value,
+                paygoOnly: current ? item.state.paygoOnly : paygo.checked,
+                cacheControl: current
+                    ? (item.state.cacheControl ?? CACHE_CONTROL.DEFAULT)
+                    : (disableCacheWrite.checked ? CACHE_CONTROL.OFF : CACHE_CONTROL.DEFAULT),
+            };
             if (item.source === AI_STUDIO_SOURCE) requested.paygoOnly = false;
             const before = signature(item);
             let region = item.region;
@@ -219,6 +249,7 @@ export function createTauriUi({ getContext, connections, yaml, documentRef = glo
     listen(scope, 'change', render);
     listen(tier, 'change', () => change());
     listen(paygo, 'change', () => change());
+    listen(disableCacheWrite, 'change', () => change());
     listen(refresh, 'click', reload);
     const changed = event => { if (!root.contains(event.target) && !busy) reload(); };
     listen(documentRef, 'change', changed);

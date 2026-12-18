@@ -46,6 +46,8 @@ export function summarizeMessageCost(snapshot, prices = {}) {
         outputTokens: 0,
         thinkingTokens: 0,
         cachedTokens: 0,
+        cacheWriteTokens: 0,
+        cacheWriteDisabled: false,
         cacheHitRate: null,
         uncachedTokens: 0,
         firstTokenMs: null,
@@ -108,7 +110,11 @@ export function summarizeMessageCost(snapshot, prices = {}) {
         }
         if (record.model) models.add(String(record.model));
         if (record.tier) tiers.add(String(record.tier));
+        if (record.cacheControl === 'off') summary.cacheWriteDisabled = true;
         const estimate = estimateRecord(record, lookupPrice(prices, record));
+        if (Number.isSafeInteger(estimate.cacheWriteTokens) && estimate.cacheWriteTokens > 0) {
+            summary.cacheWriteTokens += estimate.cacheWriteTokens;
+        }
         if (estimate.reason && !(pending && estimate.reason === 'usage_missing')) reasons.add(estimate.reason);
         for (const reason of estimate.reasons ?? []) reasons.add(reason);
         if (record.usageAccuracy === 'tauri-normalized') reasons.add('tauri_normalized');

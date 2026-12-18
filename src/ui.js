@@ -8,6 +8,7 @@
 
 import {
     AI_STUDIO_SOURCE,
+    CACHE_CONTROL,
     DEFAULT_STATE,
     isGoogleSource,
     TIER,
@@ -16,6 +17,7 @@ import {
     VERTEX_SOURCE,
 } from './constants.js';
 import { getSafeErrorContext } from './client-logger.js';
+import { supportsCacheControlModel } from './gemini4-models.js';
 import {
     createLocalizer,
     getTierLabel,
@@ -109,6 +111,16 @@ function buildControls(localize) {
     );
     paygoLabel.append(paygoOnly, paygoText);
 
+    const cacheControlLabel = createElement('label', { class: 'checkbox_label vertex-paygo-cache-control' });
+    const disableCacheWrite = createElement('input', { id: 'vertex-paygo-disable-cache-write', type: 'checkbox' });
+    const cacheControlText = createElement(
+        'span',
+        { 'data-i18n': 'vertex_paygo.cache_control.disable_write' },
+        localize('vertex_paygo.cache_control.disable_write'),
+    );
+    cacheControlLabel.append(disableCacheWrite, cacheControlText);
+    const cacheControlHint = createElement('small', { class: 'vertex-paygo-guidance vertex-paygo-cache-control-hint' });
+
     const guidance = createElement(
         'small',
         { class: 'vertex-paygo-guidance', 'data-i18n': 'vertex_paygo.guidance' },
@@ -164,7 +176,7 @@ function buildControls(localize) {
     const updateStatus = createElement('small', { id: 'vertex-paygo-update-status', class: 'vertex-paygo-update-status', 'aria-live': 'polite' });
     updateRow.append(checkUpdateButton, applyUpdateButton, updateNotice, updateStatus);
 
-    root.append(tierRow, paygoLabel, guidance, policyStatus, serverRow);
+    root.append(tierRow, paygoLabel, cacheControlLabel, cacheControlHint, guidance, policyStatus, serverRow);
 
     // The general tab groups display preferences apart from maintenance actions.
     const settingsRoot = createElement('section', { id: 'vertex-paygo-general-settings', class: 'vertex-paygo-settings' });
@@ -208,8 +220,11 @@ function buildControls(localize) {
         title,
         guidance,
         paygoLabel,
+        cacheControlLabel,
+        cacheControlHint,
         tierSelect,
         paygoOnly,
+        disableCacheWrite,
         policyStatus,
         serverStatus,
         retryButton,
@@ -537,6 +552,22 @@ export function createPayGoUi({
         // A stale invalid value must remain switchable off even when the new
         // model is not Gemini.
         controls.paygoOnly.disabled = aiStudio || (!policy.isGemini && !state.paygoOnly) || transitionPending;
+        const disableCacheChecked = state.cacheControl === CACHE_CONTROL.OFF;
+        const cacheControlSupported = supportsCacheControlModel(policy.model);
+        controls.disableCacheWrite.checked = disableCacheChecked;
+        controls.disableCacheWrite.disabled = (!policy.isGemini && !disableCacheChecked) || transitionPending;
+        if (disableCacheChecked) {
+            controls.cacheControlHint.hidden = false;
+            controls.cacheControlHint.textContent = localize(cacheControlSupported
+                ? 'vertex_paygo.cache_control.hint_off_active'
+                : 'vertex_paygo.cache_control.hint_off_ignored');
+        } else if (cacheControlSupported) {
+            controls.cacheControlHint.hidden = false;
+            controls.cacheControlHint.textContent = localize('vertex_paygo.cache_control.hint_default_surcharge');
+        } else {
+            controls.cacheControlHint.hidden = true;
+            controls.cacheControlHint.textContent = '';
+        }
         controls.tierSelect.disabled = transitionPending;
 
         const flexOption = controls.tierSelect.querySelector(`option[value="${TIER.FLEX}"]`);
@@ -874,6 +905,25 @@ export function createPayGoUi({
             return;
         }
         applyState({ ...state, paygoOnly: controls.paygoOnly.checked });
+    }
+
+    function onDisableCacheWriteChanged() {
+        if (transitionPending) {
+            reconcileGuard.invalidate();
+            reconcileQueued = true;
+            render();
+            return;
+        }
+        const policy = getModelPolicy(getModel(), getSource());
+        if (!policy.isGemini && controls.disableCacheWrite.checked) {
+            notifyError(localize('vertex_paygo.error.cache_control_gemini'));
+            controls.disableCacheWrite.checked = false;
+            return;
+        }
+        applyState({
+            ...state,
+            cacheControl: controls.disableCacheWrite.checked ? CACHE_CONTROL.OFF : CACHE_CONTROL.DEFAULT,
+        });
     }
 
     async function onRegionChanged() {
@@ -1254,6 +1304,7 @@ export function createPayGoUi({
 
     controls.tierSelect.addEventListener('change', onTierChanged);
     controls.paygoOnly.addEventListener('change', onPaygoOnlyChanged);
+    controls.disableCacheWrite.addEventListener('change', onDisableCacheWriteChanged);
     regionInput.addEventListener('change', onRegionChanged);
     if (hasAuthModeSelect) {
         authModeSelect.addEventListener('change', render);

@@ -21,7 +21,9 @@ import {
     UPDATE_STATUS_TIMEOUT_MS,
     REQUIRED_TRANSPORT,
     SERVER_ROUTES,
+    serverSupportsCacheWritePricing,
 } from './constants.js';
+import { hasExtendedPriceFields, stripLegacyPrice } from './cost-model.js';
 
 export class ServerPluginError extends Error {
     constructor(message, { code = 'SERVER_PLUGIN_ERROR', status, serverCode, details, responseFormat, cause } = {}) {
@@ -375,10 +377,20 @@ function toCredentialUnsupportedError(error) {
     });
 }
 
+function isLegacyUsagePriceFieldUnsupported(error) {
+    return error instanceof ServerPluginError
+        && error.code === 'HTTP_ERROR'
+        && error.status === 400
+        && error.serverCode === 'INVALID_PREPARE_REQUEST'
+        && /Invalid usage price field/iu.test(error.message);
+}
+
 export function createServerClient({ fetchImpl = globalThis.fetch, getRequestHeaders = () => ({}) } = {}) {
     if (typeof fetchImpl !== 'function') {
         throw new TypeError('A fetch implementation is required.');
     }
+
+    let knownCacheWritePricingSupport = null;
 
     async function fetchBridgeLogs(url, method) {
         const text = await fetchText(fetchImpl, url, {
@@ -488,19 +500,37 @@ export function createServerClient({ fetchImpl = globalThis.fetch, getRequestHea
                 headers: { ...getRequestHeaders(), Accept: 'application/json' },
                 cache: 'no-store',
             }, HEALTH_TIMEOUT_MS);
-            return validateHandshake(data);
+            const validated = validateHandshake(data);
+            knownCacheWritePricingSupport = serverSupportsCacheWritePricing(validated);
+            return validated;
         },
 
         async prepare(payload, { signal } = {}) {
-            const data = await fetchJson(fetchImpl, SERVER_ROUTES.PREPARE, {
+            const sendPrepare = body => fetchJson(fetchImpl, SERVER_ROUTES.PREPARE, {
                 method: 'POST',
                 headers: { ...getRequestHeaders(), Accept: 'application/json' },
-                body: JSON.stringify(payload),
+                body: JSON.stringify(body),
                 cache: 'no-store',
                 ...(signal ? { signal } : {}),
             }, PREPARE_TIMEOUT_MS);
+            const hasExtended = hasExtendedPriceFields(payload?.usagePrice);
+            const initialPayload = hasExtended && knownCacheWritePricingSupport === false
+                ? { ...payload, usagePrice: stripLegacyPrice(payload.usagePrice) }
+                : payload;
+            let data;
+            try {
+                data = await sendPrepare(initialPayload);
+            } catch (error) {
+                if (hasExtended && knownCacheWritePricingSupport !== false && isLegacyUsagePriceFieldUnsupported(error)) {
+                    knownCacheWritePricingSupport = false;
+                    data = await sendPrepare({ ...payload, usagePrice: stripLegacyPrice(payload.usagePrice) });
+                } else {
+                    throw error;
+                }
+            }
 
             validateHandshake(data);
+            if (serverSupportsCacheWritePricing(data)) knownCacheWritePricingSupport = true;
             const proxyUrl = parseLoopbackProxyUrl(data.proxyUrl);
             const ticket = new URL(proxyUrl).pathname.split('/').at(-1);
             if (data.ticket !== ticket) {

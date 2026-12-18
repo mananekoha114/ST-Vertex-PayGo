@@ -642,3 +642,58 @@ test('UI injects us/eu into #vertexai_region_suggestions with cleanup and reflec
     ui.destroy();
     assert.deepEqual(datalist.children.map(option => option.value), ['global', 'us-central1']);
 });
+
+test('connection panel hosts the disable-cache-write toggle without adding it to the floating menu', async t => {
+    const dom = createHostDom();
+    dom.region.value = 'global';
+    const modelSelect = dom.document.getElementById('model_vertexai_select');
+    modelSelect.value = 'gemini-helium';
+
+    for (const [key, value] of Object.entries({ document: dom.document, Element: dom.Element, HTMLInputElement: dom.Input, HTMLSelectElement: dom.Select })) {
+        const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
+        Object.defineProperty(globalThis, key, { value, configurable: true });
+        t.after(() => descriptor ? Object.defineProperty(globalThis, key, descriptor) : delete globalThis[key]);
+    }
+
+    const eventHandlers = new Map();
+    const context = {
+        chatCompletionSettings: {
+            chat_completion_source: 'vertexai',
+            vertexai_model: 'gemini-helium',
+            vertexai_region: 'global',
+            extensions: {},
+        },
+        extensionSettings: {},
+        eventTypes: new Proxy({}, { get: (_target, key) => key }),
+        eventSource: {
+            on(name, cb) { eventHandlers.set(name, [...(eventHandlers.get(name) ?? []), cb]); },
+            once() {},
+        },
+        Popup: { show: { confirm: async () => 1 } },
+        POPUP_RESULT: { AFFIRMATIVE: 1, NEGATIVE: 0 },
+        saveSettingsDebounced() {},
+    };
+    const ui = createPayGoUi({ context, serverClient: { checkHealth: async () => ({ capabilities: {} }) } });
+    const panel = dom.document.getElementById('vertex-paygo-settings');
+    const floating = dom.document.getElementById('vertex-paygo-floating-options');
+    const toggle = dom.document.getElementById('vertex-paygo-disable-cache-write');
+    assert.ok(panel && toggle);
+    assert.equal(toggle.checked, false);
+    assert.equal(floating.children.some(child => child.id === 'vertex-paygo-disable-cache-write'), false);
+
+    toggle.checked = true;
+    await toggle.fire('change');
+    assert.equal(ui.getState().cacheControl, 'off');
+    assert.equal(context.chatCompletionSettings.extensions[EXTENSION_ID].cacheControl, 'off');
+
+    const hint = dom.elements.find(el => String(el.className ?? '').includes('vertex-paygo-cache-control-hint'));
+    assert.match(String(hint?.textContent ?? ''), /cache_control/u);
+
+    // Switching to a Gemini 3 model clarifies that cache_control is omitted on send.
+    modelSelect.value = 'gemini-3.8-flash';
+    context.chatCompletionSettings.vertexai_model = 'gemini-3.8-flash';
+    for (const cb of eventHandlers.get('CHATCOMPLETION_MODEL_CHANGED') ?? []) await cb();
+    assert.match(String(hint?.textContent ?? ''), /omitted|仅对 Gemini 4/u);
+
+    ui.destroy();
+});

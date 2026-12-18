@@ -21,7 +21,7 @@ import {
 
 test('normalizes invalid persisted values', () => {
     assert.deepEqual(normalizeState({ version: 99, tier: 'nonsense', paygoOnly: 'true' }), DEFAULT_STATE);
-    assert.deepEqual(normalizeState({ tier: 'FLEX', paygoOnly: true }), { version: 1, tier: 'flex', paygoOnly: true });
+    assert.deepEqual(normalizeState({ tier: 'FLEX', paygoOnly: true }), { version: 1, tier: 'flex', paygoOnly: true, cacheControl: 'default' });
 });
 
 test('requires the plugin for Standard Gemini usage as well as other tiers', () => {
@@ -40,12 +40,12 @@ test('selecting Flex in a regional endpoint yields two atomic valid branches', (
         model: 'gemini-3.1-pro-preview',
     });
     assert.equal(result.type, 'conflict');
-    assert.deepEqual(result.accept, { state: { version: 1, tier: 'flex', paygoOnly: false }, region: 'global' });
+    assert.deepEqual(result.accept, { state: { version: 1, tier: 'flex', paygoOnly: false, cacheControl: 'default' }, region: 'global' });
     assert.deepEqual(result.decline, { state: DEFAULT_STATE, region: 'us-central1' });
 });
 
 test('changing away from global while Priority is active yields symmetric branches', () => {
-    const state = { version: 1, tier: TIER.PRIORITY, paygoOnly: true };
+    const state = { version: 1, tier: TIER.PRIORITY, paygoOnly: true, cacheControl: 'default' };
     const result = resolveRegionChange({ state, requestedRegion: 'europe-west4' });
     assert.equal(result.type, 'conflict');
     assert.equal(result.accept.state.tier, TIER.STANDARD);

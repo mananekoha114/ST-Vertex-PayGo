@@ -84,6 +84,7 @@ function buildCard(documentRef, summary, onClose, localize) {
         : localize(messageKey(summary.awaitingPrice ? 'label_unpriced' : 'cost_unavailable'))));
     const qualifiers = [];
     if (summary.priceSource === 'current' || summary.priceSource === 'mixed') qualifiers.push(localize(messageKey('current_price')));
+    if (summary.cacheWriteDisabled) qualifiers.push(localize('vertex_paygo.costs.cache_write_off'));
     for (const reason of summary.reasons) {
         const label = REASON_LABELS.has(reason) ? localize(messageKey(`reason.${reason}`)) : null;
         if (label && !qualifiers.includes(label)) qualifiers.push(label);
@@ -97,6 +98,9 @@ function buildCard(documentRef, summary, onClose, localize) {
         summary.cacheHitRate == null ? '—' : `${(summary.cacheHitRate * 100).toFixed(1)}%`,
         localize('vertex_paygo.costs.cache_hit_rate_hint'));
     addMetric(documentRef, cache, localize(messageKey('uncached')), summary.hasUsage ? formatTokens(summary.uncachedTokens) : '—');
+    if (summary.cacheWriteTokens > 0) {
+        addMetric(documentRef, cache, localize('vertex_paygo.costs.cache_write'), formatTokens(summary.cacheWriteTokens));
+    }
     card.append(cache);
 
     const details = node(documentRef, 'div', 'vertex-paygo-message-cost-details');

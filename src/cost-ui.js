@@ -257,10 +257,16 @@ function buildRequestTable(documentRef, details, localize, { includeOrigin = fal
         if (includeOrigin) {
             cells.push(element(documentRef, 'td', '', originLabel(resolveRecordOrigin(record), localize)));
         }
+        const promptCell = element(documentRef, 'td', '', count('promptTokenCount'));
+        if (estimate.cacheWriteTokens > 0) {
+            promptCell.title = `${localize('vertex_paygo.costs.cache_write')}: ${estimate.cacheWriteTokens}`;
+        }
+        const cacheControlTag = record.cacheControl === 'off'
+            ? ` · ${localize('vertex_paygo.costs.cache_write_off')}` : '';
         cells.push(
-            element(documentRef, 'td', '', `${choiceLabel('source', record.source || '')} · ${record.model || '未知模型'} / ${record.tier || '未知层级'}`),
+            element(documentRef, 'td', '', `${choiceLabel('source', record.source || '')} · ${record.model || '未知模型'} / ${record.tier || '未知层级'}${cacheControlTag}`),
             status,
-            element(documentRef, 'td', '', count('promptTokenCount')),
+            promptCell,
             element(documentRef, 'td', '', count('cachedContentTokenCount')),
             element(documentRef, 'td', '', cacheRate(calculateCacheHitRate([record]))),
             element(documentRef, 'td', '', count('candidatesTokenCount')),
@@ -710,7 +716,7 @@ export function createCostUi({
                     const latest = result.details.at(-1)?.estimate;
                     const subtotal = result.estimatedCount ? money(result.amount) : '—';
                     const latestAmount = latest?.amount === null || latest === undefined ? '—' : money(latest.amount);
-                    summary.textContent = `已估算小计 ${subtotal} · 最近一次 ${latestAmount} · ${result.requestCount} 次请求 · 缓存命中 ${result.cachedTokenCount} token · 待计价 ${result.unpricedCount} · 不完整 ${result.incompleteCount}`;
+                    summary.textContent = `已估算小计 ${subtotal} · 最近一次 ${latestAmount} · ${result.requestCount} 次请求 · 缓存命中 ${result.cachedTokenCount} token${result.cacheWriteTokenCount > 0 ? ` · ${localize('vertex_paygo.costs.cache_write')} ${result.cacheWriteTokenCount} token` : ''} · 待计价 ${result.unpricedCount} · 不完整 ${result.incompleteCount}`;
                     summary.textContent += ` · ${localize('vertex_paygo.costs.cache_hit_rate')} ${cacheRate(result.cacheHitRate)}`;
                     summary.title = localize('vertex_paygo.costs.cache_hit_rate_hint');
                     if (response.truncated) summary.append(element(documentRef, 'strong', 'vertex-paygo-cost-truncated', ' · 记录过多，当前仅显示部分账本'));

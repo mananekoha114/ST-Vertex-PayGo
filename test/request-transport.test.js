@@ -362,7 +362,8 @@ test('transport preserves originalBaseUrl, propagates abort signal during prepar
         },
     });
 
-    // 1. markRequest preserves originalBaseUrl and makersuite base_url reaches prepare.
+    // 1. markRequest preserves originalBaseUrl while scrubbing base_url on sink, restores it for prepare,
+    // and strips base_url once loopback reverse_proxy is applied.
     const studioReq = {
         chat_completion_source: 'makersuite',
         model: 'gemini-2.5-pro',
@@ -371,9 +372,11 @@ test('transport preserves originalBaseUrl, propagates abort signal during prepar
     };
     hook(studioReq);
     assert.equal(studioReq[REQUEST_STATE_KEY].originalBaseUrl, 'https://studio-custom.example/v1');
+    assert.equal('base_url' in studioReq, false);
     await target.fetch(endpoint, { method: 'POST', body: JSON.stringify(studioReq) });
     assert.equal(preparedCalls[0].payload.base_url, 'https://studio-custom.example/v1');
     assert.equal(sent.length, 1);
+    assert.equal('base_url' in sent[0].body, false);
 
     // onPrepared receives frozen sanitized summary without proxySecret or proxyUrl.
     assert.equal(observedPrepared.length, 1);

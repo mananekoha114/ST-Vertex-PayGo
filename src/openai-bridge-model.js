@@ -30,7 +30,9 @@ export function currentBridgeConnection(context, documentRef = globalThis.docume
     );
     const reverseProxy = String(settings.reverse_proxy || settings[`${source}_reverse_proxy`]
         || profile?.reverse_proxy || profile?.reverseProxy || '').trim();
-    if (reverseProxy) return { ok: false, code: 'proxy' };
+    const baseUrl = String(settings.base_url || profile?.['base-url']
+        || profile?.base_url || profile?.baseUrl || '').trim();
+    if (reverseProxy || baseUrl) return { ok: false, code: 'proxy' };
     const input = documentRef?.getElementById?.('vertexai_model_id');
     const model = source === AI_STUDIO_SOURCE
         ? String(settings.google_model ?? documentRef?.getElementById?.('model_google_select')?.value ?? '').trim()

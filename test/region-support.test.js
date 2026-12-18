@@ -14,13 +14,14 @@ import { BUNDLED_MODEL_POLICY, getActiveModelPolicy, getRegionSupport } from '..
 import { parseModelPolicyDocument, refreshModelPolicyFromGitHub, restoreBundledModelPolicy } from '../src/model-policy-updater.js';
 import { planPersistedReconciliation } from '../src/reconciliation.js';
 import { localizeValidation } from '../src/i18n.js';
-import { resolveRegionChange, resolveRegionSupport, validatePluginState } from '../src/state-machine.js';
+import { resolveRegionChange, resolveRegionSupport, resolveTierSelection, validatePluginState } from '../src/state-machine.js';
 
 const shiftDate = (date, days) => new Date(Date.parse(date) + days * 86_400_000).toISOString().slice(0, 10);
 const regionsDate = days => shiftDate(BUNDLED_MODEL_POLICY.regions.updatedAt, days);
 const now = Math.max(...[BUNDLED_MODEL_POLICY.updatedAt, BUNDLED_MODEL_POLICY.aiStudio.updatedAt,
     BUNDLED_MODEL_POLICY.pricing.updatedAt, BUNDLED_MODEL_POLICY.regions.updatedAt].map(date => Date.parse(date))) + 86_400_000;
 const priority = { version: 1, tier: TIER.PRIORITY, paygoOnly: false, cacheControl: 'default' };
+const flex = { version: 1, tier: TIER.FLEX, paygoOnly: false, cacheControl: 'default' };
 
 function regions(standard, overrides = {}) {
     return { updatedAt: regionsDate(1), sourceUrl: BUNDLED_MODEL_POLICY.regions.sourceUrl, standard, ...overrides };
@@ -61,15 +62,21 @@ test('generation validation refuses a region the model is not served in, after t
     const localize = (key, parameters) => `${key}|${JSON.stringify(parameters)}`;
     assert.equal(localizeValidation(localize, blocked), `vertex_paygo.validation.region_unsupported|${JSON.stringify({
         model: 'gemini-4-hydrogen', region: 'us-central1', regions: 'global, us, eu' })}`);
-    // Flex and Priority keep their own global requirement first.
+    // Priority supports global, us, and eu; single regions still hit TIER_REQUIRES_GLOBAL first.
     assert.equal(validatePluginState({ state: priority, region: 'us-central1', model: 'gemini-4-hydrogen' }).code,
         'TIER_REQUIRES_GLOBAL');
     assert.equal(validatePluginState({ state: priority, region: 'global', model: 'gemini-4-hydrogen' }).ok, true);
+    assert.equal(validatePluginState({ state: priority, region: 'us', model: 'gemini-4-hydrogen', authMode: 'full' }).ok, true);
+    assert.equal(validatePluginState({ state: priority, region: 'eu', model: 'gemini-4-hydrogen', authMode: 'full' }).ok, true);
+    assert.equal(validatePluginState({ state: priority, region: 'eu', model: 'gemini-4-carbon-cyber-permissive', authMode: 'full' }).code,
+        'MODEL_REGION_UNSUPPORTED');
     assert.equal(validatePluginState({ state: DEFAULT_STATE, region: 'eu', model: 'gemini-3.8-flash' }).ok, true);
     assert.equal(validatePluginState({ state: DEFAULT_STATE, region: 'eu', model: 'gemini-3.8-flash', authMode: 'full' }).ok, true);
     assert.equal(validatePluginState({ state: DEFAULT_STATE, region: 'us', model: 'gemini-4-hydrogen', authMode: 'express' }).code,
         'MULTI_REGION_REQUIRES_FULL_AUTH');
     assert.equal(validatePluginState({ state: priority, region: 'us', model: 'gemini-4-hydrogen', authMode: 'express' }).code,
+        'MULTI_REGION_REQUIRES_FULL_AUTH');
+    assert.equal(validatePluginState({ state: flex, region: 'us', model: 'gemini-3.8-flash', authMode: 'full' }).code,
         'TIER_REQUIRES_GLOBAL');
     assert.equal(validatePluginState({ state: DEFAULT_STATE, region: 'europe-west4', model: 'gemini-2.5-pro' }).ok, true);
     assert.equal(validatePluginState({ state: DEFAULT_STATE, region: 'us-central1', model: 'gemini-4-hydrogen',
@@ -107,11 +114,24 @@ test('a region change that the model does not serve takes precedence over the St
     assert.deepEqual(change.accept, { state: priority, region: 'global' });
     assert.deepEqual(change.decline, { state: { ...priority, tier: TIER.STANDARD }, region: 'europe-west4' });
 
-    // A served region keeps the existing tier conflict; unlisted models keep the old behavior.
-    assert.equal(resolveRegionChange({ state: priority, requestedRegion: 'eu', model: 'gemini-4-argon' }).code,
-        'REGION_REQUIRES_STANDARD');
+    // Priority supports us/eu directly without prompting to downgrade to Standard,
+    // while Flex still requires global and Priority still rejects single regions.
+    assert.equal(resolveRegionChange({ state: priority, requestedRegion: 'eu', model: 'gemini-4-argon' }).type,
+        'apply');
+    assert.equal(resolveRegionChange({ state: priority, requestedRegion: 'us', model: 'gemini-helium' }).type,
+        'apply');
     assert.equal(resolveRegionChange({ state: priority, requestedRegion: 'europe-west4', model: 'gemini-2.5-pro' }).code,
         'REGION_REQUIRES_STANDARD');
+    assert.equal(resolveRegionChange({ state: flex, requestedRegion: 'eu', model: 'gemini-3.8-flash' }).code,
+        'REGION_REQUIRES_STANDARD');
+    assert.equal(resolveTierSelection({ state: DEFAULT_STATE, requestedTier: TIER.PRIORITY, region: 'us', model: 'gemini-4-neon' }).type,
+        'apply');
+    assert.equal(resolveTierSelection({ state: DEFAULT_STATE, requestedTier: TIER.PRIORITY, region: 'eu', model: 'gemini-helium' }).type,
+        'apply');
+    assert.equal(resolveTierSelection({ state: DEFAULT_STATE, requestedTier: TIER.PRIORITY, region: 'us-central1', model: 'gemini-2.5-pro' }).code,
+        'TIER_REQUIRES_GLOBAL');
+    assert.equal(resolveTierSelection({ state: DEFAULT_STATE, requestedTier: TIER.FLEX, region: 'us', model: 'gemini-3.8-flash' }).code,
+        'TIER_REQUIRES_GLOBAL');
     assert.equal(resolveRegionChange({ state: DEFAULT_STATE, requestedRegion: 'eu', model: 'gemini-4-argon' }).type, 'apply');
     assert.equal(resolveRegionChange({ state: DEFAULT_STATE, requestedRegion: 'europe-west4' }).type, 'apply');
 });

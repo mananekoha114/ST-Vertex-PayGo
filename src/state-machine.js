@@ -6,7 +6,16 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-import { AI_STUDIO_SOURCE, CACHE_CONTROL, CONFIG_VERSION, DEFAULT_STATE, TIER, VERTEX_SOURCE, isVertexMultiRegion } from './constants.js';
+import {
+    AI_STUDIO_SOURCE,
+    CACHE_CONTROL,
+    CONFIG_VERSION,
+    DEFAULT_STATE,
+    TIER,
+    VERTEX_SOURCE,
+    isVertexMultiRegion,
+    isVertexTierRegionAllowed,
+} from './constants.js';
 import { getRegionSupport, getTierSupport, isGeminiModel } from './model-policy.js';
 
 const VALID_TIERS = new Set(Object.values(TIER));
@@ -61,7 +70,7 @@ export function resolveTierSelection({ state, requestedTier, region, model, sour
         return { type: 'reject', code: 'MODEL_UNSUPPORTED', support, state: current, region: currentRegion };
     }
 
-    if (source === VERTEX_SOURCE && currentRegion !== 'global') {
+    if (source === VERTEX_SOURCE && !isVertexTierRegionAllowed(tier, currentRegion)) {
         return {
             type: 'conflict',
             code: 'TIER_REQUIRES_GLOBAL',
@@ -91,8 +100,8 @@ export function resolveRegionSupport({ state, model, region, source = VERTEX_SOU
         type: 'conflict',
         code: 'MODEL_REGION_UNSUPPORTED',
         regionSupport,
-        accept: { state: suggested === 'global' ? current : standard, region: suggested },
-        decline: { state: current.tier === TIER.STANDARD ? current : standard, region: currentRegion },
+        accept: { state: isVertexTierRegionAllowed(current.tier, suggested) ? current : standard, region: suggested },
+        decline: { state: isVertexTierRegionAllowed(current.tier, currentRegion) ? current : standard, region: currentRegion },
     };
 }
 
@@ -105,7 +114,7 @@ export function resolveRegionChange({ state, requestedRegion, model, source = VE
     const support = resolveRegionSupport({ state: current, model, region, source });
     if (support.type === 'conflict') return { ...support, code: 'REGION_MODEL_UNSUPPORTED' };
 
-    if (current.tier === TIER.STANDARD || region === 'global') {
+    if (isVertexTierRegionAllowed(current.tier, region)) {
         return { type: 'apply', state: current, region };
     }
 
@@ -174,11 +183,13 @@ export function validatePluginState({ state, region, model, source = VERTEX_SOUR
             };
         }
 
-        if (source === VERTEX_SOURCE && normalizeRegion(region) !== 'global') {
+        if (source === VERTEX_SOURCE && !isVertexTierRegionAllowed(current.tier, normalizeRegion(region))) {
             return {
                 ok: false,
                 code: 'TIER_REQUIRES_GLOBAL',
-                message: `${current.tier} PayGo requires the global Vertex AI endpoint.`,
+                message: current.tier === TIER.PRIORITY
+                    ? `${current.tier} PayGo requires the global, us, or eu Vertex AI endpoint.`
+                    : `${current.tier} PayGo requires the global Vertex AI endpoint.`,
             };
         }
     }

@@ -131,3 +131,65 @@ test('TauriTavern prices Vertex requests in the region its validation checks', (
     // An empty region is the host default, as in validation.
     assert.deepEqual(calls, [{ region: 'us-central1' }, { region: 'us-central1' }, { region: 'global' }]);
 });
+
+test('Vertex Priority on us/eu derives 1.1x regional rates (including cache write) from standard regional premiums', () => {
+    const context = { extensionSettings: {}, saveSettingsDebounced() {} };
+    const costs = createCostContext({ getContext: () => context });
+
+    const heliumGlobal = costs.getUsagePrice(
+        { chat_completion_source: 'vertexai', model: 'gemini-helium' },
+        { tier: 'priority' },
+        { region: 'global' },
+    );
+    const heliumUs = costs.getUsagePrice(
+        { chat_completion_source: 'vertexai', model: 'gemini-helium' },
+        { tier: 'priority' },
+        { region: 'us' },
+    );
+    assert.deepEqual(
+        { input: heliumGlobal.input, cachedInput: heliumGlobal.cachedInput, cacheWriteInput: heliumGlobal.cacheWriteInput, output: heliumGlobal.output },
+        { input: 2.7, cachedInput: 0.135, cacheWriteInput: 3.375, output: 13.5 },
+    );
+    assert.deepEqual(
+        { input: heliumUs.input, cachedInput: heliumUs.cachedInput, cacheWriteInput: heliumUs.cacheWriteInput, output: heliumUs.output },
+        { input: 2.97, cachedInput: 0.1485, cacheWriteInput: 3.7125, output: 14.85 },
+    );
+    assert.equal(heliumUs.cacheWriteEffectiveFrom, '2027-01-12');
+    assert.equal(heliumUs.cacheWriteMinTokens, 4096);
+
+    const neonEu = costs.getUsagePrice(
+        { chat_completion_source: 'vertexai', model: 'gemini-4-neon' },
+        { tier: 'priority' },
+        { region: 'eu' },
+    );
+    assert.deepEqual(
+        { input: neonEu.input, cachedInput: neonEu.cachedInput, cacheWriteInput: neonEu.cacheWriteInput, output: neonEu.output },
+        { input: 5.94, cachedInput: 0.297, cacheWriteInput: 7.425, output: 29.7 },
+    );
+
+    const priorityInfo = costs.getPriceInfo({ source: 'vertexai', model: 'gemini-helium', tier: 'priority' });
+    assert.equal(priorityInfo.regional.input, 2.97);
+    assert.equal(priorityInfo.regional.cacheWriteInput, 3.7125);
+
+    // Models without a standard regional surcharge (e.g. gemini-2.5-pro) keep the same Priority price in us/eu.
+    const proGlobal = costs.getUsagePrice(
+        { chat_completion_source: 'vertexai', model: 'gemini-2.5-pro' },
+        { tier: 'priority' },
+        { region: 'global' },
+    );
+    const proUs = costs.getUsagePrice(
+        { chat_completion_source: 'vertexai', model: 'gemini-2.5-pro' },
+        { tier: 'priority' },
+        { region: 'us' },
+    );
+    assert.deepEqual(proUs, proGlobal);
+
+    // Manual Priority override still supersedes all regions.
+    costs.setPrice({ source: 'vertexai', model: 'gemini-helium', tier: 'priority' }, { input: 3, cachedInput: 0.15, output: 15 });
+    const manualUs = costs.getUsagePrice(
+        { chat_completion_source: 'vertexai', model: 'gemini-helium' },
+        { tier: 'priority' },
+        { region: 'us' },
+    );
+    assert.deepEqual(manualUs, { input: 3, cachedInput: 0.15, output: 15 });
+});

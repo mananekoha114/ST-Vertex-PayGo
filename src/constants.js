@@ -16,6 +16,40 @@ export const CLIENT_LOG_MEDIA_TYPE = 'application/vnd.st-vertex-paygo.client-log
 export const VERTEX_SOURCE = 'vertexai';
 export const AI_STUDIO_SOURCE = 'makersuite';
 
+/** Google Cloud / AI Studio billing and pricing schedules follow Pacific Time. */
+export const GOOGLE_BILLING_TIME_ZONE = 'America/Los_Angeles';
+
+const CALENDAR_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/u;
+const googleCalendarDateFormatter = new Intl.DateTimeFormat('en-CA', {
+    timeZone: GOOGLE_BILLING_TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+});
+
+export function isCalendarDate(value) {
+    if (typeof value !== 'string' || !CALENDAR_DATE_PATTERN.test(value)) return false;
+    const [year, month, day] = value.split('-').map(Number);
+    const date = new Date(Date.UTC(year, month - 1, day));
+    return date.getUTCFullYear() === year
+        && date.getUTCMonth() === month - 1
+        && date.getUTCDate() === day;
+}
+
+/** Returns the YYYY-MM-DD calendar date in Google HQ time (America/Los_Angeles). */
+export function getGoogleCalendarDate(value = Date.now()) {
+    const ms = value instanceof Date ? value.getTime()
+        : typeof value === 'number' ? value
+        : typeof value === 'string' && value.trim() ? Date.parse(value)
+        : NaN;
+    if (!Number.isFinite(ms)) return null;
+    const parts = googleCalendarDateFormatter.formatToParts(new Date(ms));
+    const year = parts.find(part => part.type === 'year')?.value;
+    const month = parts.find(part => part.type === 'month')?.value;
+    const day = parts.find(part => part.type === 'day')?.value;
+    return year && month && day ? `${year}-${month}-${day}` : null;
+}
+
 /** Vertex location IDs: global, multi-regions such as us/eu, or a single region. */
 export const VERTEX_REGION_PATTERN = /^(?:global|[a-z0-9][a-z0-9-]{0,62})$/u;
 export const VERTEX_MULTI_REGIONS = Object.freeze(['us', 'eu']);
@@ -29,6 +63,14 @@ export function serverSupportsVertexMultiRegion(prepared, region) {
     return Array.isArray(prepared?.vertexMultiRegions) && prepared.vertexMultiRegions.includes(normalized);
 }
 
+export function serverSupportsCacheControl(prepared) {
+    return prepared?.supportsCacheControl === true;
+}
+
+export function serverSupportsCacheWritePricing(info) {
+    return info?.supportsCacheWritePricing === true || info?.capabilities?.cacheWritePricing === true;
+}
+
 export function isGoogleSource(source) {
     return source === VERTEX_SOURCE || source === AI_STUDIO_SOURCE;
 }
@@ -39,10 +81,16 @@ export const TIER = Object.freeze({
     PRIORITY: 'priority',
 });
 
+export const CACHE_CONTROL = Object.freeze({
+    DEFAULT: 'default',
+    OFF: 'off',
+});
+
 export const DEFAULT_STATE = Object.freeze({
     version: CONFIG_VERSION,
     tier: TIER.STANDARD,
     paygoOnly: false,
+    cacheControl: CACHE_CONTROL.DEFAULT,
 });
 
 export const SERVER_ROUTES = Object.freeze({

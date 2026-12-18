@@ -52,11 +52,11 @@ test('createPublicApi exposes a frozen v1 API and live status lifecycle', () => 
         mode: 'server',
         clientVersion: CLIENT_VERSION,
         protocolVersion: PROTOCOL_VERSION,
-        state: { version: 1, tier: TIER.FLEX, paygoOnly: true },
+        state: { version: 1, tier: TIER.FLEX, paygoOnly: true, cacheControl: 'default' },
     });
 
     currentState = { tier: TIER.STANDARD, paygoOnly: false };
-    assert.deepEqual(api.getStatus().state, { version: 1, tier: TIER.STANDARD, paygoOnly: false });
+    assert.deepEqual(api.getStatus().state, { version: 1, tier: TIER.STANDARD, paygoOnly: false, cacheControl: 'default' });
 
     destroy();
     assert.equal(api.getStatus().ready, false);
@@ -78,6 +78,7 @@ test('inspectRoute is read-only, unwraps sinks without leaking secrets, and isol
         model: 'gpt-4o',
         tier: TIER.FLEX,
         paygoOnly: true,
+        cacheControl: 'default',
         originalReverseProxy: '',
         originalBaseUrl: '',
         usageChatId: null,
@@ -108,6 +109,7 @@ test('inspectRoute is read-only, unwraps sinks without leaking secrets, and isol
         model: 'gemini-4-carbon',
         tier: TIER.PRIORITY,
         paygoOnly: false,
+        cacheControl: 'default',
         originalReverseProxy: 'https://proxy.example/vertex',
         originalBaseUrl: 'https://base.example/custom',
         usageChatId: 'chat-42',
@@ -154,6 +156,7 @@ test('onPrepare redacts all credential fields, isolates throwing listeners, and 
         model: 'gemini-4-carbon',
         tier: TIER.FLEX,
         paygoOnly: true,
+        cacheControl: 'default',
         stream: true,
         nativeGemini4: true,
         nativeGeminiApiVersion: 'v1beta',
@@ -174,6 +177,7 @@ test('onPrepare redacts all credential fields, isolates throwing listeners, and 
         model: 'gemini-4-carbon',
         tier: TIER.FLEX,
         paygoOnly: true,
+        cacheControl: 'default',
         stream: true,
         nativeGemini4: true,
         nativeGeminiApiVersion: 'v1beta',
@@ -249,6 +253,7 @@ test('prepareTicket validates, forwards base_url/signal, checks Gemini 4 support
         nativeGeminiApiVersion: 'v1beta',
         tier: TIER.STANDARD,
         paygoOnly: false,
+        cacheControl: 'default',
         price: priceSnapshot,
     });
     assert.equal(prepareCalls.length, 1);

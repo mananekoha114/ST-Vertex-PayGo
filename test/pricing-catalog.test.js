@@ -93,7 +93,10 @@ test('manual overrides stay independent from automatic catalog and request snaps
     assert.equal(estimateRecord(record, api.getPrices()[priceKey(key)]).amount, 2);
     prices = catalog({ entries: [{ ...entry, validUntil: pricingDate(1) }] });
     assert.equal(api.getUsagePrice(data, key).input, 2);
-    date = Date.parse(pricingDate(2));
+    // validUntil expires at midnight Google HQ time (Pacific Time, UTC-8 in winter).
+    date = Date.parse(`${pricingDate(2)}T07:59:59.000Z`);
+    assert.equal(api.getUsagePrice(data, key).input, 2);
+    date = Date.parse(`${pricingDate(2)}T08:00:00.000Z`);
     assert.equal(api.getUsagePrice(data, key), null);
     assert.equal(api.getPriceInfo(key).source, 'missing');
     api.setPrice(key, { input: 0, cachedInput: 0, output: 0 });

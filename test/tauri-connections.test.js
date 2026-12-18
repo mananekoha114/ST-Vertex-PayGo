@@ -99,7 +99,7 @@ test('isolates malformed YAML in list and blocks saving only that target', async
     assert.equal(listed.length, 2);
     assert.match(listed.find(entry => entry.id === 'vertex-main').error, /parse/i);
     assert.deepEqual(listed.find(entry => entry.id === 'vertex-main').state,
-        { version: 1, tier: 'standard', paygoOnly: false });
+        { version: 1, tier: 'standard', paygoOnly: false, cacheControl: 'default' });
     assert.equal(listed.find(entry => entry.id === 'studio').error, undefined);
     await assert.rejects(
         connections.save('vertex-main', { tier: 'standard', paygoOnly: false }),

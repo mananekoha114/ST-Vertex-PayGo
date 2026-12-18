@@ -6,14 +6,20 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-import { AI_STUDIO_SOURCE, CONFIG_VERSION, DEFAULT_STATE, TIER, VERTEX_SOURCE, isVertexMultiRegion } from './constants.js';
+import { AI_STUDIO_SOURCE, CACHE_CONTROL, CONFIG_VERSION, DEFAULT_STATE, TIER, VERTEX_SOURCE, isVertexMultiRegion } from './constants.js';
 import { getRegionSupport, getTierSupport, isGeminiModel } from './model-policy.js';
 
 const VALID_TIERS = new Set(Object.values(TIER));
+const VALID_CACHE_CONTROLS = new Set(Object.values(CACHE_CONTROL));
 
 export function normalizeTier(value) {
     const tier = String(value ?? '').trim().toLowerCase();
     return VALID_TIERS.has(tier) ? tier : TIER.STANDARD;
+}
+
+export function normalizeCacheControl(value) {
+    const mode = String(value ?? '').trim().toLowerCase();
+    return VALID_CACHE_CONTROLS.has(mode) ? mode : CACHE_CONTROL.DEFAULT;
 }
 
 export function normalizeRegion(value) {
@@ -26,6 +32,7 @@ export function normalizeState(value) {
         version: CONFIG_VERSION,
         tier: normalizeTier(candidate.tier),
         paygoOnly: candidate.paygoOnly === true,
+        cacheControl: normalizeCacheControl(candidate.cacheControl),
     };
 }
 
@@ -35,6 +42,7 @@ export function requiresPlugin(value, source = VERTEX_SOURCE, model) {
     // Standard Gemini also passes through the proxy to collect provider usage.
     // Preserve native handling of models outside this extension's Gemini scope.
     return state.tier !== TIER.STANDARD || (source === VERTEX_SOURCE && state.paygoOnly)
+        || state.cacheControl === CACHE_CONTROL.OFF
         || model === undefined || isGeminiModel(model);
 }
 

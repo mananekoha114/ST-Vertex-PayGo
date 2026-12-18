@@ -4,9 +4,18 @@
  * License, v. 2.0.
  */
 
-const PRICE_FIELDS = [
+import { getGoogleCalendarDate, isCalendarDate } from './constants.js';
+
+const NUMERIC_PRICE_FIELDS = [
+    'input', 'cachedInput', 'cacheWriteInput', 'output', 'longContextThreshold',
+    'longInput', 'longCachedInput', 'longOutput', 'cacheWriteMinTokens',
+];
+const LEGACY_PRICE_FIELDS = [
     'input', 'cachedInput', 'output', 'longContextThreshold',
     'longInput', 'longCachedInput', 'longOutput',
+];
+const EXTENDED_PRICE_FIELDS = [
+    'cacheWriteInput', 'cacheWriteEffectiveFrom', 'cacheWriteMinTokens',
 ];
 
 export const UNASSIGNED_CREDENTIAL_ID = '__unassigned__';
@@ -51,19 +60,65 @@ export function lookupPrice(prices, key = {}) {
 export function normalizePrice(price) {
     if (!price || typeof price !== 'object') return null;
     const normalized = {};
-    for (const field of PRICE_FIELDS) {
+    for (const field of NUMERIC_PRICE_FIELDS) {
+        if (field === 'cacheWriteMinTokens') continue;
         const supplied = price[field] !== '' && price[field] !== null && price[field] !== undefined;
         const value = finiteNonNegative(price[field]);
         if (supplied && value === undefined) return null;
         if (value !== undefined) normalized[field] = value;
     }
+    const effectiveSupplied = price.cacheWriteEffectiveFrom !== ''
+        && price.cacheWriteEffectiveFrom !== null
+        && price.cacheWriteEffectiveFrom !== undefined;
+    if (effectiveSupplied) {
+        if (!isCalendarDate(price.cacheWriteEffectiveFrom)) return null;
+        normalized.cacheWriteEffectiveFrom = price.cacheWriteEffectiveFrom;
+    }
+    const minTokensSupplied = price.cacheWriteMinTokens !== ''
+        && price.cacheWriteMinTokens !== null
+        && price.cacheWriteMinTokens !== undefined;
+    if (minTokensSupplied) {
+        const minTokens = finiteNonNegative(price.cacheWriteMinTokens);
+        if (minTokens === undefined) return null;
+        normalized.cacheWriteMinTokens = minTokens;
+    }
     if (!['input', 'cachedInput', 'output'].every(field => normalized[field] !== undefined)) return null;
+    if (normalized.cacheWriteMinTokens !== undefined
+        && (!Number.isSafeInteger(normalized.cacheWriteMinTokens) || normalized.cacheWriteMinTokens <= 0)) return null;
+    if ((normalized.cacheWriteEffectiveFrom !== undefined || normalized.cacheWriteMinTokens !== undefined)
+        && normalized.cacheWriteInput === undefined) return null;
     if (normalized.longContextThreshold !== undefined
         && (!Number.isSafeInteger(normalized.longContextThreshold) || normalized.longContextThreshold <= 0)) return null;
     const longFields = ['longInput', 'longCachedInput', 'longOutput'];
     const longCount = longFields.filter(field => normalized[field] !== undefined).length;
     if (longCount !== 0 && (longCount !== longFields.length || normalized.longContextThreshold === undefined)) return null;
     return normalized;
+}
+
+export function hasExtendedPriceFields(price) {
+    return Boolean(price && typeof price === 'object'
+        && EXTENDED_PRICE_FIELDS.some(field => price[field] !== undefined));
+}
+
+export function stripLegacyPrice(price) {
+    const normalized = normalizePrice(price);
+    if (!normalized) return null;
+    const legacy = {};
+    for (const field of LEGACY_PRICE_FIELDS) {
+        if (normalized[field] !== undefined) legacy[field] = normalized[field];
+    }
+    return legacy;
+}
+
+/**
+ * Whether the cache-write surcharge applies to this record.
+ * Google billing schedules follow Google HQ Pacific Time (America/Los_Angeles).
+ */
+export function isCacheWritePricingActive(price, record, now = Date.now) {
+    if (!price || price.cacheWriteInput === undefined) return false;
+    if (!price.cacheWriteEffectiveFrom) return true;
+    const recordDate = getGoogleCalendarDate(record?.createdAt) ?? getGoogleCalendarDate(now());
+    return recordDate !== null && recordDate >= price.cacheWriteEffectiveFrom;
 }
 
 function tokenCount(usage, name) {
@@ -126,13 +181,15 @@ export function estimateRecord(record, currentPrice = null) {
     const prompt = tokenCount(usage, 'promptTokenCount');
     const cachedPresent = usage.cachedContentTokenCount !== undefined && usage.cachedContentTokenCount !== null;
     const cachedRaw = cachedPresent ? tokenCount(usage, 'cachedContentTokenCount') : 0;
+    const cacheWritePresent = usage.cacheWriteTokenCount !== undefined && usage.cacheWriteTokenCount !== null;
+    const cacheWriteRaw = cacheWritePresent ? tokenCount(usage, 'cacheWriteTokenCount') : 0;
     const candidates = tokenCount(usage, 'candidatesTokenCount');
     const thoughtsPresent = usage.thoughtsTokenCount !== undefined && usage.thoughtsTokenCount !== null;
     const thoughts = thoughtsPresent ? tokenCount(usage, 'thoughtsTokenCount') : 0;
-    if (prompt === undefined || cachedRaw === undefined || candidates === undefined || thoughts === undefined) {
+    if (prompt === undefined || cachedRaw === undefined || cacheWriteRaw === undefined || candidates === undefined || thoughts === undefined) {
         return { status: 'unknown', amount: null, reason: 'usage_incomplete', priceSource: null };
     }
-    if (cachedRaw > prompt) {
+    if (cachedRaw > prompt || (cacheWritePresent && cachedRaw + cacheWriteRaw > prompt)) {
         return { status: 'unknown', amount: null, reason: 'cache_exceeds_prompt', priceSource: null };
     }
     const cached = cachedRaw;
@@ -176,7 +233,30 @@ export function estimateRecord(record, currentPrice = null) {
     const rates = long
         ? { input: price.longInput, cachedInput: price.longCachedInput, output: price.longOutput }
         : price;
-    const amount = ((prompt - cached) * rates.input
+    let cacheWriteTokens = 0;
+    let cacheWriteMode = 'none';
+    if (rates.cacheWriteInput !== undefined) {
+        if (!isCacheWritePricingActive(price, record)) {
+            cacheWriteMode = 'inactive';
+        } else if (cacheWritePresent) {
+            cacheWriteTokens = cacheWriteRaw;
+            cacheWriteMode = 'explicit';
+        } else if (String(record?.cacheControl ?? '').trim().toLowerCase() === 'off') {
+            cacheWriteMode = 'disabled';
+        } else {
+            const minTokens = price.cacheWriteMinTokens ?? 0;
+            if (prompt >= minTokens) {
+                cacheWriteTokens = prompt - cached;
+                cacheWriteMode = 'inferred';
+            } else {
+                cacheWriteMode = 'below_threshold';
+            }
+        }
+    }
+    const uncachedInput = prompt - cached - cacheWriteTokens;
+    const writeRate = rates.cacheWriteInput ?? rates.input;
+    const amount = (uncachedInput * rates.input
+        + cacheWriteTokens * writeRate
         + cached * rates.cachedInput
         + (candidates + thoughts) * rates.output) / 1_000_000;
     if (!Number.isFinite(amount)) return { status: 'unknown', amount: null, reason: 'amount_out_of_range', priceSource: null };
@@ -191,6 +271,8 @@ export function estimateRecord(record, currentPrice = null) {
         reasons: partialReasons,
         priceSource: snapshot ? 'snapshot' : 'current',
         longContext: long,
+        cacheWriteTokens,
+        cacheWriteMode,
         tokens: { prompt, cached, candidates, thoughts },
     };
 }
@@ -212,6 +294,7 @@ export function summarizeUsage(records, prices = {}) {
     let amount = 0;
     let promptTokenCount = 0;
     let cachedTokenCount = 0;
+    let cacheWriteTokenCount = 0;
     let outputTokenCount = 0;
     let thoughtsTokenCount = 0;
     let unpricedCount = 0;
@@ -223,6 +306,9 @@ export function summarizeUsage(records, prices = {}) {
         details.push({ record, estimate });
         if (estimate.amount !== null) amount += estimate.amount;
         if (estimate.amount !== null) estimatedCount += 1;
+        if (Number.isSafeInteger(estimate.cacheWriteTokens) && estimate.cacheWriteTokens > 0) {
+            cacheWriteTokenCount += estimate.cacheWriteTokens;
+        }
         const cached = tokenCount(record.usage, 'cachedContentTokenCount');
         const prompt = tokenCount(record.usage, 'promptTokenCount');
         const output = tokenCount(record.usage, 'candidatesTokenCount');
@@ -239,6 +325,7 @@ export function summarizeUsage(records, prices = {}) {
         estimatedCount,
         promptTokenCount,
         cachedTokenCount,
+        cacheWriteTokenCount,
         outputTokenCount,
         thoughtsTokenCount,
         cacheHitRate: calculateCacheHitRate(deduped),

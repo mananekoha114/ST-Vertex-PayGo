@@ -36,13 +36,13 @@ test('active connection profile takes precedence over preset state', () => {
     const context = makeContext();
     context.chatCompletionSettings.extensions[EXTENSION_ID] = { tier: TIER.FLEX, paygoOnly: false };
     context.profile[EXTENSION_ID] = { tier: TIER.PRIORITY, paygoOnly: true };
-    assert.deepEqual(readPersistedState(context), { version: 1, tier: TIER.PRIORITY, paygoOnly: true });
+    assert.deepEqual(readPersistedState(context), { version: 1, tier: TIER.PRIORITY, paygoOnly: true, cacheControl: 'default' });
 });
 
 test('falls back to API preset extension state without an active profile value', () => {
     const context = makeContext();
     context.chatCompletionSettings.extensions[EXTENSION_ID] = { tier: TIER.FLEX, paygoOnly: true };
-    assert.deepEqual(readPersistedState(context), { version: 1, tier: TIER.FLEX, paygoOnly: true });
+    assert.deepEqual(readPersistedState(context), { version: 1, tier: TIER.FLEX, paygoOnly: true, cacheControl: 'default' });
 });
 
 test('selected non-Vertex profiles are ignored and never become authoritative', () => {
@@ -51,7 +51,7 @@ test('selected non-Vertex profiles are ignored and never become authoritative', 
     context.profile[EXTENSION_ID] = { tier: TIER.PRIORITY, paygoOnly: true };
     context.chatCompletionSettings.extensions[EXTENSION_ID] = { tier: TIER.FLEX, paygoOnly: false };
     assert.equal(getActiveProfile(context), null);
-    assert.deepEqual(readPersistedState(context), { version: 1, tier: TIER.FLEX, paygoOnly: false });
+    assert.deepEqual(readPersistedState(context), { version: 1, tier: TIER.FLEX, paygoOnly: false, cacheControl: 'default' });
 
     writePersistedState(context, { tier: TIER.STANDARD, paygoOnly: true });
     assert.deepEqual(context.profile[EXTENSION_ID], { tier: TIER.PRIORITY, paygoOnly: true });
@@ -62,7 +62,7 @@ test('writes only the active profile when one is selected', () => {
     context.chatCompletionSettings.extensions[EXTENSION_ID] = { version: 1, tier: TIER.STANDARD, paygoOnly: false };
     const state = { tier: TIER.PRIORITY, paygoOnly: true };
     writePersistedState(context, state);
-    assert.deepEqual(context.profile[EXTENSION_ID], { version: 1, tier: TIER.PRIORITY, paygoOnly: true });
+    assert.deepEqual(context.profile[EXTENSION_ID], { version: 1, tier: TIER.PRIORITY, paygoOnly: true, cacheControl: 'default' });
     assert.deepEqual(context.chatCompletionSettings.extensions[EXTENSION_ID], { version: 1, tier: TIER.STANDARD, paygoOnly: false });
     assert.equal(context.saves, 1);
 });
@@ -80,9 +80,9 @@ test('uses the public Preset Manager field API when no profile is active', async
         apiId: 'openai',
         name: 'Vertex preset',
         path: EXTENSION_ID,
-        value: { version: 1, tier: TIER.FLEX, paygoOnly: true },
+        value: { version: 1, tier: TIER.FLEX, paygoOnly: true, cacheControl: 'default' },
     }]);
-    assert.deepEqual(context.chatCompletionSettings.extensions[EXTENSION_ID], { version: 1, tier: TIER.FLEX, paygoOnly: true });
+    assert.deepEqual(context.chatCompletionSettings.extensions[EXTENSION_ID], { version: 1, tier: TIER.FLEX, paygoOnly: true, cacheControl: 'default' });
     assert.equal(context.saves, 0);
 });
 
@@ -135,7 +135,7 @@ test('rejects a failed preset write while allowing later queued writes to contin
     await assert.rejects(first, /write failed/);
     await second;
     assert.equal(writes.length, 2);
-    assert.deepEqual(writes[1].value, { version: 1, tier: TIER.PRIORITY, paygoOnly: true });
+    assert.deepEqual(writes[1].value, { version: 1, tier: TIER.PRIORITY, paygoOnly: true, cacheControl: 'default' });
     assert.equal(context.saves, 1);
 });
 
@@ -163,7 +163,7 @@ test('updates profile api-url only when that setting is managed by the profile',
 test('normalizes imported and exported preset-owned state without injecting runtime state', () => {
     const imported = { data: { extensions: { [EXTENSION_ID]: { tier: 'FLEX', paygoOnly: true } } } };
     normalizeImportedPreset(imported);
-    assert.deepEqual(imported.data.extensions[EXTENSION_ID], { version: 1, tier: TIER.FLEX, paygoOnly: true });
+    assert.deepEqual(imported.data.extensions[EXTENSION_ID], { version: 1, tier: TIER.FLEX, paygoOnly: true, cacheControl: 'default' });
 
     const emptyExport = {};
     normalizeExportedPreset(emptyExport);
@@ -171,10 +171,10 @@ test('normalizes imported and exported preset-owned state without injecting runt
 
     const exported = { extensions: { [EXTENSION_ID]: { tier: 'PRIORITY', paygoOnly: false } } };
     normalizeExportedPreset(exported);
-    assert.deepEqual(exported.extensions[EXTENSION_ID], { version: 1, tier: TIER.PRIORITY, paygoOnly: false });
+    assert.deepEqual(exported.extensions[EXTENSION_ID], { version: 1, tier: TIER.PRIORITY, paygoOnly: false, cacheControl: 'default' });
 });
 
 test('attaches a normalized state to a newly created profile', () => {
     const profile = attachStateToProfile({ id: 'new' }, { tier: 'FLEX', paygoOnly: true });
-    assert.deepEqual(profile[EXTENSION_ID], { version: 1, tier: TIER.FLEX, paygoOnly: true });
+    assert.deepEqual(profile[EXTENSION_ID], { version: 1, tier: TIER.FLEX, paygoOnly: true, cacheControl: 'default' });
 });

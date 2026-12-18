@@ -385,6 +385,7 @@ test('transport preserves originalBaseUrl, propagates abort signal during prepar
         model: 'gemini-2.5-pro',
         tier: 'flex',
         paygoOnly: false,
+        cacheControl: 'default',
         stream: true,
         nativeGemini4: false,
         nativeGeminiApiVersion: null,

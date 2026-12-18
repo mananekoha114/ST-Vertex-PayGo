@@ -28,6 +28,7 @@ const MAX_POLICY_BYTES = 64 * 1024;
 const MAX_MODELS_PER_TIER = 256;
 const MAX_REGIONS_PER_MODEL = 64;
 const RATE_FIELDS = ['input', 'cachedInput', 'output', 'longContextThreshold', 'longInput', 'longCachedInput', 'longOutput'];
+const OPTIONAL_NUMERIC_ENTRY_FIELDS = ['cacheWriteInput', 'regionalCacheWriteInput', 'cacheWriteMinTokens'];
 const MODEL_ID_PATTERN = /^gemini-[a-z0-9][a-z0-9._-]{0,127}$/u;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/u;
 
@@ -178,18 +179,31 @@ function parsePricing(pricing) {
         if (!isPlainObject(entry) || !['vertexai', 'makersuite'].includes(entry.source)
             || !['standard', 'flex', 'priority'].includes(entry.tier)
             || typeof entry.model !== 'string' || !MODEL_ID_PATTERN.test(entry.model)
-            || rateFields.some(field => Object.hasOwn(entry, field) && typeof entry[field] !== 'number')) invalid();
+            || rateFields.some(field => Object.hasOwn(entry, field) && typeof entry[field] !== 'number')
+            || OPTIONAL_NUMERIC_ENTRY_FIELDS.some(field => Object.hasOwn(entry, field) && typeof entry[field] !== 'number')
+            || (Object.hasOwn(entry, 'cacheWriteEffectiveFrom') && !isCalendarDate(entry.cacheWriteEffectiveFrom))) invalid();
         const rate = normalizePrice(entry);
         if (!rate) invalid();
         const regional = parseRegionalRate(entry, invalid);
+        if (Object.hasOwn(entry, 'regionalCacheWriteInput')) {
+            if (!regional || rate.cacheWriteInput === undefined
+                || !Number.isFinite(entry.regionalCacheWriteInput) || entry.regionalCacheWriteInput < 0) invalid();
+        }
         if (Object.hasOwn(entry, 'validUntil') && (!isCalendarDate(entry.validUntil) || entry.validUntil < pricing.updatedAt)) invalid();
         if (!isTrustedSourceUrl(entry.sourceUrl)) invalid();
         const key = priceKey(entry);
         if (keys.has(key)) invalid();
         keys.add(key);
-        return Object.freeze({ source: entry.source, model: entry.model, tier: entry.tier,
-            ...rate, ...(regional ? { regional } : {}), ...(entry.validUntil ? { validUntil: entry.validUntil } : {}),
-            sourceUrl: entry.sourceUrl });
+        return Object.freeze({
+            source: entry.source,
+            model: entry.model,
+            tier: entry.tier,
+            ...rate,
+            ...(Object.hasOwn(entry, 'regionalCacheWriteInput') ? { regionalCacheWriteInput: entry.regionalCacheWriteInput } : {}),
+            ...(regional ? { regional } : {}),
+            ...(entry.validUntil ? { validUntil: entry.validUntil } : {}),
+            sourceUrl: entry.sourceUrl,
+        });
     });
     return Object.freeze({ updatedAt: pricing.updatedAt, currency: 'USD', unit: 'per_million_tokens', entries: Object.freeze(entries) });
 }

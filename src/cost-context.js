@@ -2,6 +2,7 @@
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. https://mozilla.org/MPL/2.0/ */
 
+import { getGoogleCalendarDate } from './constants.js';
 import { lookupPrice, normalizePrice, priceKey, regionalPriceKey } from './cost-model.js';
 import { getActivePricing } from './model-policy.js';
 import { normalizeMessageCostPlacement, normalizeMessageCostRecentCount } from './message-cost-settings.js';
@@ -135,9 +136,21 @@ export function createCostContext({ getContext, idFactory = createConversationId
         return config.conversations[key];
     }
 
+    function buildRegionalPrice(entry) {
+        if (!entry?.regional) return null;
+        return normalizePrice({
+            ...entry.regional,
+            ...(entry.regionalCacheWriteInput !== undefined ? {
+                cacheWriteInput: entry.regionalCacheWriteInput,
+                ...(entry.cacheWriteEffectiveFrom ? { cacheWriteEffectiveFrom: entry.cacheWriteEffectiveFrom } : {}),
+                ...(entry.cacheWriteMinTokens !== undefined ? { cacheWriteMinTokens: entry.cacheWriteMinTokens } : {}),
+            } : {}),
+        });
+    }
+
     function catalogPrices() {
         const catalog = getPricing();
-        const today = new Date(now()).toISOString().slice(0, 10);
+        const today = getGoogleCalendarDate(now()) ?? new Date(now()).toISOString().slice(0, 10);
         const entries = catalog.entries.filter(entry => !entry.validUntil || today <= entry.validUntil);
         return { catalog, entries };
     }
@@ -149,7 +162,7 @@ export function createCostContext({ getContext, idFactory = createConversationId
         const prices = {};
         for (const entry of catalogPrices().entries) {
             prices[priceKey(entry)] = normalizePrice(entry);
-            const regional = normalizePrice(entry.regional);
+            const regional = buildRegionalPrice(entry);
             if (regional) prices[regionalPriceKey(entry)] = regional;
         }
         for (const [key, value] of Object.entries(settings().prices)) {
@@ -166,9 +179,17 @@ export function createCostContext({ getContext, idFactory = createConversationId
         if (normalizePrice(settings().prices[priceKey(key)])) return { source: 'manual' };
         const { catalog, entries } = catalogPrices();
         const entry = entries.find(entry => priceKey(entry) === priceKey(key));
-        const regional = normalizePrice(entry?.regional);
-        return entry ? { source: 'catalog', updatedAt: catalog.updatedAt, validUntil: entry.validUntil,
-            ...(regional ? { regional } : {}), sourceUrl: entry.sourceUrl } : { source: 'missing', updatedAt: catalog.updatedAt };
+        const regional = buildRegionalPrice(entry);
+        return entry ? {
+            source: 'catalog',
+            updatedAt: catalog.updatedAt,
+            validUntil: entry.validUntil,
+            ...(entry.cacheWriteInput !== undefined ? { cacheWriteInput: entry.cacheWriteInput } : {}),
+            ...(entry.cacheWriteEffectiveFrom ? { cacheWriteEffectiveFrom: entry.cacheWriteEffectiveFrom } : {}),
+            ...(entry.cacheWriteMinTokens !== undefined ? { cacheWriteMinTokens: entry.cacheWriteMinTokens } : {}),
+            ...(regional ? { regional } : {}),
+            sourceUrl: entry.sourceUrl,
+        } : { source: 'missing', updatedAt: catalog.updatedAt };
     }
     function setPrices(prices) {
         const validated = {};

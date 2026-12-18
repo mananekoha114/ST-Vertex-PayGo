@@ -8,13 +8,16 @@
 
 import {
     AI_STUDIO_SOURCE,
+    CACHE_CONTROL,
     isGoogleSource,
     isVertexMultiRegion,
     PROTOCOL_VERSION,
+    serverSupportsCacheControl,
     serverSupportsVertexMultiRegion,
     VERTEX_SOURCE,
 } from './constants.js';
 import { getSafeErrorContext } from './client-logger.js';
+import { supportsCacheControlModel } from './gemini4-models.js';
 import { hasUnsupportedGemini4Prefill } from './gemini4-request.js';
 import { createLocalizer, localizeError, localizeSupport, localizeValidation } from './i18n.js';
 import { requiresPlugin, validatePluginState } from './state-machine.js';
@@ -100,6 +103,7 @@ export function buildPreparePayload(generateData, state, upstreamProxy = generat
         } : {}),
         tier: state.tier,
         paygoOnly: source === VERTEX_SOURCE && state.paygoOnly,
+        ...(state.cacheControl === CACHE_CONTROL.OFF ? { cacheControl: CACHE_CONTROL.OFF } : {}),
     };
 }
 
@@ -126,6 +130,7 @@ function buildSafeRequestLogContext(generateData, state, requestId, effectiveReg
             ? String(effectiveRegion ?? generateData?.vertexai_region ?? '').trim().toLowerCase() : undefined,
         tier: state?.tier,
         paygoOnly: generateData?.chat_completion_source === VERTEX_SOURCE && state?.paygoOnly,
+        ...(state?.cacheControl ? { cacheControl: state.cacheControl } : {}),
         stream: Boolean(generateData?.stream),
     };
 }
@@ -237,6 +242,14 @@ export function createRequestHook({
                 throw new PayGoRequestError(
                     localize('vertex_paygo.multi_region.server_upgrade', { region: payload.vertexai_region }),
                     'MULTI_REGION_SERVER_UPGRADE_REQUIRED',
+                );
+            }
+            if (payload.cacheControl === CACHE_CONTROL.OFF
+                && supportsCacheControlModel(payload.model)
+                && !serverSupportsCacheControl(prepared)) {
+                throw new PayGoRequestError(
+                    localize('vertex_paygo.cache_control.server_upgrade'),
+                    'CACHE_CONTROL_SERVER_UPGRADE_REQUIRED',
                 );
             }
             applyPreparedProxy(generateData, prepared);

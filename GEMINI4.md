@@ -3,7 +3,7 @@
 | 项目 | 说明 |
 | --- | --- |
 | 适用宿主 | SillyTavern / Luker 的 **Google AI Studio** 与 **Vertex AI** 原生来源 |
-| 识别模型 | `gemini-4-neon`、`gemini-4-hydrogen`、`gemini-4-carbon`、`gemini-4-argon`、`gemini-4-argon-cyber-permissive` |
+| 识别模型 | `gemini-helium`、`gemini-4-helium`、`gemini-4-neon`、`gemini-4-hydrogen`、`gemini-4-carbon`、`gemini-4-argon`、`gemini-4-argon-cyber-permissive` |
 | 所需版本 | Argon：前端扩展与 [ST-Vertex-PayGo-Server](https://github.com/mananekoha114/ST-Vertex-PayGo-Server) 均为 **0.6.0** 及以上；Carbon、Hydrogen 与 Neon：两者均为 **0.6.1** 及以上；自定义思维链双模式兼容与模型预填充拦截：两者均为 **0.6.2** 及以上 |
 
 安装或更新两个组件后，重启 SillyTavern 并刷新浏览器。前端会检查服务端能力，并核对服务端声明的 Gemini 4 模型名单；旧服务端不会静默回退到缺少思考配置的请求。服务端没有声明支持当前模型时（例如只支持 Argon 的服务端遇到 Carbon，或只支持到 Hydrogen 的服务端遇到 Neon），会在发送前提示更新服务端插件。普通模型和其他 API 来源继续使用原来的发送路径。
@@ -12,7 +12,7 @@
 
 ### 思考配置与模型信息
 
-- 使用 `thinkingLevel`：最低档映射到 LOW，保留 MEDIUM 与 HIGH；最高档在 Carbon / Argon / Neon 上映射到 HIGH，在 Hydrogen 上映射到 XHIGH。Neon 在 Google 确认支持 XHIGH 之前先使用所有 Gemini 4 都接受的 HIGH。自动档不发送档位，使用模型默认值（Carbon / Argon 为 MEDIUM，Hydrogen 为 HIGH）。当推理强度为关闭 / 最低档（`off` / `none` / `min` / `minimal`）时，强制将 `includeThoughts` 设为 `false` 以避免返回多余的原生思考摘要；其他档位由返回思考摘要的开关独立控制 `includeThoughts`。
+- 使用 `thinkingLevel`：最低档（`off` / `none` / `min` / `minimal`）在 Helium（`gemini-helium` / `gemini-4-helium`）上映射到 `MINIMAL`，在其他 Gemini 4 模型上映射到 `LOW`；保留 `LOW`、`MEDIUM` 与 `HIGH`；最高档（`max`）在 Carbon / Argon / Neon 上映射到 `HIGH`，在 Hydrogen / Helium 上映射到 `XHIGH`。Neon 在 Google 确认支持 XHIGH 之前先使用所有 Gemini 4 都接受的 HIGH。自动档不发送档位，使用模型默认值（Carbon / Argon 为 MEDIUM，Hydrogen / Helium 为 HIGH）。当推理强度为关闭 / 最低档（`off` / `none` / `min` / `minimal`）时，强制将 `includeThoughts` 设为 `false` 以避免返回多余的原生思考摘要；其他档位由返回思考摘要的开关独立控制 `includeThoughts`。
 - 兼容预设自定义思维链（双模式覆盖）：
   - 当启用宿主思考自动解析（`auto_parse`）且正文开头匹配宿主的自定义思维链标签（且无已启用的预设 `AI_OUTPUT` 思维链美化正则依赖该标签留在正文内）时，清空原生思考摘要，交由宿主原生解析器将自定义思维链提取至思考折叠框；
   - 当正文包含预设自定义思维链标签或命中已启用的预设思维链美化正则时，保留正文供预设正则正常渲染卡片，同时清除冗余的模型原生思考摘要并隐藏重复的原生思考框；
@@ -33,14 +33,15 @@
 - 恢复工具调用的上游 ID 和签名。插件用命名空间元数据穿过旧版 ST 的随机 ID 转换，发给 Google 前还原原始值。
 - 保留多文本片段的独立签名，包括跨长输出段的签名；非流式消息在宿主保存之前补齐签名。
 - 正文被编辑或格式变更后，无法精确匹配的旧签名不会错误地绑定到新内容。
-- Vertex 的 Hydrogen 与 Neon 请求设置 `prefixMismatchBehavior: DROP`。世界书、宏或消息编辑使较早的轮次或系统提示词与签名签发时不同，Google 会丢弃这些签名，而不是返回 HTTP 400。AI Studio 的 `ThinkingConfig` 没有这个字段，因此不发送。
+- 请求体 `cache_control` 开关：可在连接设置面板开启「关闭缓存写入」，对 Gemini 4 / Gemini Helium 请求（含长输出多段续传的每一跳）发送顶层 `cache_control: { mode: "off" }`，避免自 2027-01-12（PT）起的 25% 缓存写入加价，同时保留已有缓存的读取命中。对非 Gemini 4 模型发送时会自动省略该字段。
+- Vertex 的 Helium、Hydrogen 与 Neon 请求设置 `prefixMismatchBehavior: DROP`。世界书、宏或消息编辑使较早的轮次或系统提示词与签名签发时不同，Google 会丢弃这些签名，而不是返回 HTTP 400。AI Studio 的 `ThinkingConfig` 没有这个字段，因此不发送。
 
 ### 长输出续传与费用
 
 - 长输出使用原始请求及最新 continuation token 继续：流式逐片段传递，非流式合并所有片段。
 - 每段请求保留原始 `max_tokens`，不会因续传而提高用户预算；累计用量到达预算时以 MAX_TOKENS 停止。
 - AI Studio 以 `MAX_TOKENS` 加续传令牌表示单次请求上限（流式 65,536；非流式 Carbon / Argon 为 32,768，Hydrogen 为 65,536）：只要累计用量仍低于用户预算，就按同一预算继续；Vertex 继续使用 `CONTINUATION`。
-- 费用记录按每段最终 usage 汇总。
+- 费用记录按每段最终 usage 汇总，并按 Google 总部时间（PT，`America/Los_Angeles`）支持 2027-01-12 起生效的 Gemini 4 / Helium 1.25x 缓存写入计费（达到 4,096 token 阈值且未关闭 `cache_control` 时自动计入，或在上游返回显式写缓存 token 字段时优先按显式值计费）。
 - 中断、缺失续传令牌、无法核对预算、重复令牌、超出续传次数和缺少终止原因都会明确失败，避免把半截输出标为完整成功。
 
 ### 流式输出
@@ -64,7 +65,8 @@
 - Carbon 已在 AI Studio 与 Vertex 正式开放。Google 说明从 Argon 升级无需修改请求结构，兼容层沿用同一套 Gemini 4 接口（`thinkingLevel`、签名、续传令牌、Vertex `v1beta1`），上下文与输出容量按 1,048,576 token 处理。Carbon 与 Argon 都不提供免费层。
 - Hydrogen 已在 AI Studio 与 Vertex 以短期 GA 开放，请求结构与 Carbon / Argon 相同。区别在于默认思考档位为 HIGH 并新增 XHIGH（XHIGH 会明显增加思考 token 与耗时）、非流式单段上限为 65,536，以及上文的 Vertex 签名处理。AI Studio 为 Hydrogen 提供有速率限制的免费层。
 - Neon 已在 AI Studio 与 Vertex 正式开放，请求结构与 Hydrogen 相同：最高思考档映射为 HIGH，Vertex 签名处理同样设置 `prefixMismatchBehavior: DROP`，上下文与输出容量按 1,048,576 token 处理。
-- 服务层级：Vertex 的 Neon、Hydrogen、Carbon 与 Argon 可用 Standard 与 Priority。Google 已将 Hydrogen 从 Vertex Flex PayGo 支持名单中移除，目前没有 Gemini 4 模型支持 Vertex Flex，选择 Flex 时会在发送前拦截。AI Studio 的 Neon、Hydrogen、Carbon 与 Argon 可用 Standard 与 Flex。
+- Helium（`gemini-helium` 及其直透别名 `gemini-4-helium`）已在 AI Studio 与 Vertex 开放，定价与 Hydrogen 一致（Standard Global 输入 $1.50 / 缓存读取 $0.075 / 2027-01-12 PT 起缓存写入 $1.875 / 输出 $7.50），支持 `MINIMAL` / `LOW` / `MEDIUM` / `HIGH` / `XHIGH` 五档思考，上下文与输出容量按 1,048,576 token 处理。
+- 服务层级：Vertex 的 Helium、Neon、Hydrogen、Carbon 与 Argon 可用 Standard 与 Priority（Standard 区域支持 `global`、`us`、`eu`）。目前没有 Gemini 4 模型支持 Vertex Flex，选择 Flex 时会在发送前拦截。AI Studio 的 Helium、Neon、Hydrogen、Carbon 与 Argon 可用 Standard 与 Flex。
 - 温度、Top-P、Top-K 在 Gemini 4 上不再具有原来的采样效果；兼容层不会伪造这些参数的效果。
 - 输出预算同时包含模型思考和正文，较小的预算（ST 默认 300）仍可能在正文出现前用尽；此时会明确提示，而不是返回空白消息。
 - 是否有模型访问权限、区域或服务层配额，仍由 Google 决定。

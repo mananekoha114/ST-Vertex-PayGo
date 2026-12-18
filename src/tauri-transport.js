@@ -7,11 +7,13 @@
 
 import {
     AI_STUDIO_SOURCE,
+    CACHE_CONTROL,
     DEFAULT_STATE,
     EXTENSION_ID,
     VERTEX_SOURCE,
     isGoogleSource,
 } from './constants.js';
+import { supportsCacheControlModel } from './gemini4-models.js';
 import { requiresPlugin, validatePluginState, normalizeState } from './state-machine.js';
 import { resolveVertexRegion } from './request-hook.js';
 import {
@@ -502,6 +504,9 @@ function metadataFor({ data, state, target, context, profile, background: suppli
         ...(region !== undefined ? { region } : {}),
         tier: state.tier,
         paygoOnly: source === VERTEX_SOURCE && state.paygoOnly,
+        cacheControl: state.cacheControl === CACHE_CONTROL.OFF && supportsCacheControlModel(model)
+            ? CACHE_CONTROL.OFF
+            : CACHE_CONTROL.DEFAULT,
         stream: Boolean(data?.stream),
         price: price ?? null,
         startedAt: prior?.startedAt ?? startedAt ?? Date.now(),
@@ -558,6 +563,7 @@ function usageMetadataPayload(metadata) {
         ...(metadata.region !== undefined ? { region: metadata.region } : {}),
         tier: metadata.tier,
         paygoOnly: metadata.paygoOnly,
+        ...(metadata.cacheControl === CACHE_CONTROL.OFF ? { cacheControl: CACHE_CONTROL.OFF } : {}),
         stream: metadata.stream,
         price: metadata.price,
         startedAt: metadata.startedAt,

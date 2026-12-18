@@ -2,6 +2,35 @@
 
 版本号同时适用于前端扩展与配套的 [ST-Vertex-PayGo-Server](https://github.com/mananekoha114/ST-Vertex-PayGo-Server)；SillyTavern / Luker 须将两者更新到同一版本。
 
+## 0.6.3 · 2026-12-19 · Gemini Helium、关闭缓存写入、us/eu Priority 支持与 Luker Base URL 完整兼容
+
+正式版发布，通信协议保持 **v3**。SillyTavern / Luker 请将前端扩展与服务端插件同时更新到 `v0.6.3`，然后重启宿主并刷新页面；TauriTavern 仅需更新前端扩展。
+
+### Gemini Helium 与 `gemini-4-helium` 别名支持
+
+- 原生 Gemini 4 兼容层新增 `gemini-helium` 与原样透传别名 `gemini-4-helium`（不改写上游模型 ID），支持 5 档推理强度（最低档映射 `MINIMAL` 并保持 `includeThoughts: false`，最高档映射 `XHIGH`）、工具调用签名、`prefixMismatchBehavior: DROP` 与长输出续传。详见 [GEMINI4.md](GEMINI4.md)。
+- 支持列表与定价表补齐 `gemini-helium` 与 `gemini-4-helium`：Vertex AI 支持 Standard / Priority（Standard 可用区域 `global`、`us`、`eu`），Google AI Studio 支持 Standard / Flex。Standard 单价为输入 $1.50、缓存输入 $0.075、缓存写入 $1.875、输出 $7.50 / 1M tokens（Vertex 非 `global` Standard 为 1.1 倍，即 $1.65 / $0.0825 / $2.0625 / $8.25；AI Studio Flex 为 0.5 倍；Priority 为 1.8 倍）。
+
+### 关闭缓存写入（`cache_control`）与 2027-01-12（PT）缓存写入计价
+
+- 连接设置面板（SillyTavern / Luker 主连接面板与 TauriTavern 设置面板，不侵入浮动层级菜单）新增「**关闭缓存写入**」开关。开启后，对 Gemini 4 / Gemini Helium 请求在顶层注入 `"cache_control": { "mode": "off" }`，避免即将生效的隐式缓存写入 +25% 涨价；旧版模型不注入该字段。
+- 发送前自动校验服务端 `supportsCacheControl` 能力：对 Gemini 4 / Helium 开启关闭缓存写入但服务端版本过旧时明确拦截并提示升级，防止静默按缓存写入计费；默认状态下若遇旧版服务端拒收扩展单价字段则自动剥离兼容重试。
+- 全系 Gemini 4 / Gemini Helium 定价表补齐 `cacheWriteInput`、生效日 `2027-01-12`、最小写入门槛 `4,096` tokens 与顶层 `regionalCacheWriteInput`（保持嵌套 `regional` 3 键结构不变，兼容旧版客户端远程更新定价表）。
+- 费用估算优先采用上游显式返回的缓存写入 token 数，无显式字段时结合生效日、4,096 token 门槛与 `cache_control` 开关自动推断；价格设置页支持可选自定义缓存写入单价，费用总览、明细表与单楼费用卡片同步展示缓存写入 token 与「已关闭缓存写入」标识。
+- 全部 Google 计费日期（缓存写入生效日与价格有效期 `validUntil`）统一按 Google 总部太平洋时间 `America/Los_Angeles`（PT，自动处理 PST / PDT）判定。
+
+### Vertex AI `us` / `eu` 多地区 Priority PayGo 支持
+
+- 开放 Vertex AI **Priority PayGo** 在 `us` 与 `eu` 多地区端点上的使用（覆盖主聊天、Gemini 4 原生兼容、TauriTavern 与 OpenAI 兼容桥接）；官方直连 `us` / `eu` 仍需配合 **Full（服务账号 JSON）** 认证，由服务端自动路由至 `aiplatform.{us|eu}.rep.googleapis.com`。
+- **Flex PayGo** 仍仅限 `global`，单区域端点仍不支持 Priority，各模型专属可用区域名单（如仅支持 `global` / `us` 的模型）继续生效。
+- 在 `us` / `eu` 使用 Priority 时，自动按同模型 Standard 地区溢价倍率派生 1.1× 地区单价与缓存写入单价（不改动远程定价表 schema，兼容旧版扩展自动更新）。
+
+### Luker「API 接入点 → Base URL」完整兼容修复
+
+- 修复在 Luker 的 **API 接入点 → Base URL**（及旧版反向代理）填写带 `/v1`、`/v1beta`、`/v1beta1`、`/chat/completions` 或完整模型端点后缀地址时，因 Luker 路径归一化与插件目标白名单不一致而被误拦（`UNSAFE_GOOGLE_TARGET`）的问题。
+- 全面补齐 **Vertex AI** 对 Luker `base_url` 的前端透传、服务端路由与校验（支持复用 Express Key、Full OAuth 带项目路径、免密反代、多地区代理豁免与 Gemini 4 `v1beta1` 重写），并放行 AI Studio / Vertex AI 免密 `base_url` 转发。
+- 同步修复 `installFailureSink` / `applyPreparedProxy` 对 `generateData.base_url` 的清理与无损恢复，以及 UI / OpenAI 兼容桥接对 `settings.base_url` 与连接配置 `base-url` 的识别。
+
 ## 0.6.2 · 2026-12-02 · 双视图费用账本、Vertex 多地区路由、Gemini 4 思维链兼容与新版 Luker 安装适配
 
 通信协议保持 **v3**。SillyTavern / Luker 推荐将前端扩展与服务端插件同时更新到 `v0.6.2`，然后重启宿主并刷新页面（旧版 v3 服务端仍可握手，但按凭证账本、Vertex `us` / `eu` 多地区路由、预设预填充服务端拦截与新版 Luker 工作区更新需配套 `0.6.2` 服务端）；TauriTavern 仅需更新前端扩展。

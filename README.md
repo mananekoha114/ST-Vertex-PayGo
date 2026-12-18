@@ -5,7 +5,7 @@
 
 安装本扩展后，程序会自动识别你当前运行的客户端环境，并直接复用已有的 Google 认证配置。无需手写复杂的 API 请求头，直接在界面勾选即可享受弹性低价（Flex）或高优先级（Priority）！
 
-当前版本 **v0.6.2** · [更新日志](CHANGELOG.md) · [安装与更新脚本](INSTALL.md) · [Gemini 4 兼容说明](GEMINI4.md)
+当前版本 **v0.6.3** · [更新日志](CHANGELOG.md) · [安装与更新脚本](INSTALL.md) · [Gemini 4 兼容说明](GEMINI4.md)
 
 ---
 
@@ -14,9 +14,10 @@
 - **多层级调度与 PayGo 开关**：
   - Vertex AI：支持 Standard / Flex / Priority，并可单独开启 `PayGo-only`（强制按量计费，避开预配额限制）。
   - Google AI Studio：支持 Standard / Flex 弹性推理。
-  - 反向代理：Vertex AI 与 AI Studio 均可使用宿主 API 设置中填写的反向代理，插件转发的请求与宿主原生请求一致。
-- **一键同步 Global 区域**：选择 Vertex Flex / Priority 时，Google 官方要求必须使用 `global` 区域，扩展会弹窗协助你一键切换（AI Studio 无需设置区域）。
-- **🌍 地区计价与地区检查**：Vertex 按请求实际使用的区域估算费用，配合新版后端自动支持 `us` / `eu` 多地区数据驻留端点；所选区域不提供当前模型时，弹窗建议切换到 `global`，坚持保留则在发送前拦截。
+  - 反向代理：Vertex AI 与 AI Studio 均可使用宿主 API 设置中填写的反向代理与 Luker「API 接入点 → Base URL」（兼容带 `/v1` / `/v1beta` 后缀及免密反代），插件转发的请求与宿主原生请求一致。
+  - 关闭缓存写入（`cache_control`）：在连接设置面板可一键为 Gemini 4 / Gemini Helium 启用 `"cache_control": { "mode": "off" }`，规避即将生效的隐式缓存写入 +25% 涨价。
+- **一键同步可用区域**：选择 Vertex Flex 时仅支持 `global`；选择 Vertex Priority 时支持 `global`、`us` 与 `eu`（单区域端点会弹窗协助切换，AI Studio 无需设置区域）。
+- **🌍 地区计价、缓存写入计价与地区检查**：Vertex 按请求实际使用的区域估算费用，配合新版后端自动支持 `us` / `eu` 多地区数据驻留端点（含 Priority 1.1× 地区溢价）以及 2027-01-12（Google 总部太平洋时间 PT）生效的 1.25× 缓存写入计价；所选区域不提供当前模型时，弹窗建议切换到可用区域，坚持保留则在发送前拦截。
 - **💰 双视图费用总账本**：点击输入框左侧的“魔法棒 🪄”菜单，既可「按对话」切换查看任意历史对话的独立用量，也可「按凭证」对比各 API Key、服务账号、反向代理与 Tauri 目标的花销，并支持时间范围筛选。
 - **🏷️ 单条回复费用**：默认在角色头像下方显示这一版回复的估算花费（如 `≈ $0.02331`），也可切换到消息底部、消息顶部或隐藏。点击金额还能弹出**详细用量卡片**，查看输入、输出、思维链（Reasoning）Token、耗时与生成速率。
 - **🔄 动态模型与价格同步**：启动及运行中每 6 小时自动同步最新支持的模型名单与官方计费价格，断网时自动启用本地离线快照，也支持手动自定义单价。
@@ -30,12 +31,12 @@
 
 ## 📦 版本与安装要求
 
-当前前端版本为 **v0.6.2**（通信协议 **v3**）。SillyTavern / Luker 的前端扩展与后端插件可以**各自独立更新**，版本号不必相同，但两者的通信协议版本必须一致（更新器会自动检查）；更新后重启宿主并刷新页面。旧后端缺少某项能力时，界面会隐藏对应入口或提示升级。
+当前前端版本为 **v0.6.3**（通信协议 **v3**）。SillyTavern / Luker 的前端扩展与后端插件可以**各自独立更新**，版本号不必相同，但两者的通信协议版本必须一致（更新器会自动检查）；更新后重启宿主并刷新页面。旧后端缺少某项能力时，界面会隐藏对应入口或提示升级。
 
 | 客户端程序 | 版本及运行环境 | 需要安装哪些组件？ | 底层请求通道 |
 | :--- | :--- | :--- | :--- |
-| **SillyTavern** | ≥ 1.16.0（已测试 1.16 / 1.17 / 1.18）；Node.js ≥ 20 | **本前端扩展** + **后端插件 ≥ 0.6.1**（推荐 **0.6.2**） | 后端回环代理 |
-| **Luker** | ≥ 2.7.0（源码、桌面端或 `@funnycups/luker` 全局 CLI）；Node.js ≥ 20（桌面端内置运行时） | **本前端扩展** + **后端插件 ≥ 0.6.1**（新版 Luker / 桌面端需 **0.6.2**） | 后端回环代理 |
+| **SillyTavern** | ≥ 1.16.0（已测试 1.16 / 1.17 / 1.18）；Node.js ≥ 20 | **本前端扩展** + **后端插件 ≥ 0.6.1**（推荐 **0.6.3**） | 后端回环代理 |
+| **Luker** | ≥ 2.7.0（源码、桌面端或 `@funnycups/luker` 全局 CLI）；Node.js ≥ 20（桌面端内置运行时） | **本前端扩展** + **后端插件 ≥ 0.6.1**（新版 Luker / Base URL 完整兼容需 **0.6.3**） | 后端回环代理 |
 | **TauriTavern** | ≥ 2.3.0（需支持第三方扩展及附加参数） | **仅需安装本前端扩展！**（无需后端） | Tauri 原生通道 |
 
 > 💡 **请先配置好账号**：请确保已在酒馆中配好 Vertex AI（快速模式 Key 或服务账号 json 均可）或已绑卡的 Google AI Studio 付费账号。
@@ -279,7 +280,7 @@ console.log(models);
 
 ## 🧩 Gemini 4 原生兼容
 
-适用于 SillyTavern / Luker 的 Google AI Studio 和 Vertex AI 原生来源，识别 `gemini-4-neon`、`gemini-4-hydrogen`、`gemini-4-carbon`、`gemini-4-argon` 与 `gemini-4-argon-cyber-permissive`。Argon 需前后端均为 0.6.0 及以上，Carbon、Hydrogen 与 Neon 需两者均为 0.6.1 及以上，预设自定义思维链双模式兼容与模型预填充前置拦截需两者均为 0.6.2 及以上。兼容层处理思考档位映射、自定义思维链去重、媒体计入预算、工具调用签名、长输出续传与费用汇总；不会向模型下拉菜单添加 Gemini 4 选项。完整行为与限制见 [GEMINI4.md](GEMINI4.md)。
+适用于 SillyTavern / Luker 的 Google AI Studio 和 Vertex AI 原生来源，识别 `gemini-helium`、`gemini-4-helium`、`gemini-4-neon`、`gemini-4-hydrogen`、`gemini-4-carbon`、`gemini-4-argon` 与 `gemini-4-argon-cyber-permissive`。Argon 需前后端均为 0.6.0 及以上，Carbon、Hydrogen 与 Neon 需两者均为 0.6.1 及以上，预设自定义思维链双模式兼容与模型预填充前置拦截需两者均为 0.6.2 及以上，Gemini Helium 与 `cache_control` 关闭缓存写入需两者均为 0.6.3 及以上。兼容层处理思考档位映射、自定义思维链去重、媒体计入预算、工具调用签名、长输出续传与费用汇总；不会向模型下拉菜单添加 Gemini 4 选项。完整行为与限制见 [GEMINI4.md](GEMINI4.md)。
 
 ---
 
